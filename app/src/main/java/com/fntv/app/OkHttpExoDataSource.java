@@ -30,7 +30,6 @@ public class OkHttpExoDataSource extends BaseDataSource {
     private final boolean mediaTransfer;
     private String rangeKey;
     private long rangePosition;
-    private int requestChunkSize;
 
     public static void setCloudCookie(String cookie) { cloudCookie = cookie; }
     private Response response;
@@ -102,14 +101,13 @@ public class OkHttpExoDataSource extends BaseDataSource {
     public long open(DataSpec dataSpec) throws IOException {
         rangeKey = mediaTransfer ? dataSpec.uri.toString() : null;
         rangePosition = dataSpec.position;
-        requestChunkSize = mediaTransfer ? chunkSize : 0;
         Request.Builder builder = new Request.Builder()
                 .url(dataSpec.uri.toString());
 
         // 分块模式：每次只请求 chunkSize 字节（如 10MB），避免云盘风控
         long rangeEnd = -1;
-        if (requestChunkSize > 0 && dataSpec.length > requestChunkSize) {
-            rangeEnd = dataSpec.position + requestChunkSize - 1;
+        if (mediaTransfer && chunkSize > 0 && dataSpec.length > chunkSize) {
+            rangeEnd = dataSpec.position + chunkSize - 1;
         }
         String range = rangeEnd > 0
                 ? "bytes=" + dataSpec.position + "-" + rangeEnd
@@ -167,7 +165,7 @@ public class OkHttpExoDataSource extends BaseDataSource {
 
         // 返回实际可读长度（分块模式下不超过 chunkSize）
         long contentLen = response.body().contentLength();
-        if (requestChunkSize > 0 && contentLen > requestChunkSize) contentLen = requestChunkSize;
+        if (mediaTransfer && chunkSize > 0 && contentLen > chunkSize) contentLen = chunkSize;
         return contentLen;
     }
 
@@ -175,9 +173,9 @@ public class OkHttpExoDataSource extends BaseDataSource {
     public int read(byte[] buffer, int offset, int readLength) throws IOException {
         if (bufferedInput == null) return -1;
         // 分块模式下，读完块大小后截断
-        if (requestChunkSize > 0 && bytesRead >= requestChunkSize) return -1;
+        if (mediaTransfer && chunkSize > 0 && bytesRead >= chunkSize) return -1;
         int maxRead = readLength;
-        if (requestChunkSize > 0) maxRead = (int) Math.min(readLength, requestChunkSize - bytesRead);
+        if (mediaTransfer && chunkSize > 0) maxRead = (int) Math.min(readLength, chunkSize - bytesRead);
         int n = bufferedInput.read(buffer, offset, maxRead);
         if (n > 0) {
             bytesRead += n;

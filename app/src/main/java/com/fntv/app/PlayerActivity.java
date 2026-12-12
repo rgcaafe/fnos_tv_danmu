@@ -770,6 +770,7 @@ public class PlayerActivity extends AppCompatActivity {
         savedPlaybackUrl = cfg.url;
         savedPlaybackUsesExternalSubtitles = true;
         player.setMediaSource(buildMediaSource(cfg.url, useHls, savedPlaybackUsesExternalSubtitles));
+        Log.d(TAG, useHls ? "播放器: HLS" : "播放器: 渐进式");
         player.prepare(); player.setPlayWhenReady(true);
         Log.d(TAG, "startPlayback: parentGuid=" + parentGuid + " episodeLoaded=" + (episodeManager != null && episodeManager.isLoaded()) + " loadingEp=" + (episodeManager != null && episodeManager.isLoading()));
         if (parentGuid != null && !parentGuid.isEmpty() && episodeManager != null && !episodeManager.isLoaded() && !episodeManager.isLoading())
