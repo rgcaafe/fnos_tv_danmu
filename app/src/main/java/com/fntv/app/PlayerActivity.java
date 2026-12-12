@@ -85,6 +85,7 @@ public class PlayerActivity extends AppCompatActivity {
     private Runnable seekCommitR;
     private long pendingSeekMs = -1;
     private String savedPlaybackUrl = null; // 当前播放地址（用于硬解失败后切软解重试）
+    private boolean savedPlaybackUsesExternalSubtitles;
     private String customQualityRes = "";   // 非原画时的分辨率
     private int customQualityBitrate = 0;   // 非原画时的码率
     private String customPlayLink = "";     // 非原画时的 play_link
@@ -306,6 +307,7 @@ public class PlayerActivity extends AppCompatActivity {
                         Log.d(TAG, "画质切换新链接: " + fullUrl + " res=" + res + " bitrate=" + bps + " seek=" + seekPosMs);
                         if (player != null) {
                             savedPlaybackUrl = fullUrl;
+                            savedPlaybackUsesExternalSubtitles = false;
                             useHls = fullUrl.contains(".m3u8");
                             com.google.android.exoplayer2.upstream.DataSource.Factory f = () -> new OkHttpExoDataSource(apiManager.getStreamClient());
                             if (useHls) {
@@ -760,31 +762,38 @@ public class PlayerActivity extends AppCompatActivity {
         if (isFinishing() || isDestroyed()) return;
         if (player == null) initPlayer();
         if (player == null) return;
+        cloudStreamManager.setPlayer(player);
         OkHttpExoDataSource.resetLoadedBytes();
         CloudStreamManager.PlaybackConfig cfg = cloudStreamManager.getPlaybackConfig(baseUrl, mediaGuid);
         OkHttpExoDataSource.setChunkedMode(cfg.chunkedModeSize);
         useHls = cfg.hls;
         savedPlaybackUrl = cfg.url;
-        com.google.android.exoplayer2.upstream.DataSource.Factory f = () -> new OkHttpExoDataSource(apiManager.getStreamClient());
-        if (useHls) {
-            player.setMediaSource(new com.google.android.exoplayer2.source.hls.HlsMediaSource.Factory(f).createMediaSource(MediaItem.fromUri(cfg.url)));
-            Log.d(TAG, "播放器: HLS");
-        } else {
-            player.setMediaSource(new com.google.android.exoplayer2.source.ProgressiveMediaSource.Factory(f, new DefaultExtractorsFactory()).createMediaSource(MediaItem.fromUri(cfg.url)));
-            Log.d(TAG, "播放器: 渐进式");
-        }
+        savedPlaybackUsesExternalSubtitles = true;
+        player.setMediaSource(buildMediaSource(cfg.url, useHls, savedPlaybackUsesExternalSubtitles));
         player.prepare(); player.setPlayWhenReady(true);
         Log.d(TAG, "startPlayback: parentGuid=" + parentGuid + " episodeLoaded=" + (episodeManager != null && episodeManager.isLoaded()) + " loadingEp=" + (episodeManager != null && episodeManager.isLoading()));
         if (parentGuid != null && !parentGuid.isEmpty() && episodeManager != null && !episodeManager.isLoaded() && !episodeManager.isLoading())
             episodeManager.loadList(parentGuid);
     }
 
-    /** 下载 ASS 字幕 → 合并双语 Dialogue → 保存到缓存 */
+    private com.google.android.exoplayer2.source.MediaSource buildMediaSource(
+            String url, boolean hls, boolean useExternalSubtitles) {
+        com.google.android.exoplayer2.upstream.DataSource.Factory factory =
+                () -> new OkHttpExoDataSource(apiManager.getStreamClient());
+        MediaItem item = MediaItem.fromUri(url);
+        com.google.android.exoplayer2.source.MediaSource videoSource = hls
+                ? new com.google.android.exoplayer2.source.hls.HlsMediaSource.Factory(factory).createMediaSource(item)
+                : new com.google.android.exoplayer2.source.ProgressiveMediaSource.Factory(factory, new DefaultExtractorsFactory())
+                        .createMediaSource(item);
+        return useExternalSubtitles ? cloudStreamManager.withExternalSubtitles(videoSource) : videoSource;
+    }
+
     /** 直播频道播放（直接用 live_channels 返回的地址） */
     private void playLiveStream(String url) {
         if (player == null) return;
         OkHttpExoDataSource.resetLoadedBytes();
         savedPlaybackUrl = url;
+        savedPlaybackUsesExternalSubtitles = false;
         useHls = url.contains(".m3u8");
         com.google.android.exoplayer2.upstream.DataSource.Factory f = () -> new OkHttpExoDataSource(apiManager.getStreamClient());
         if (useHls) {
@@ -840,6 +849,7 @@ public class PlayerActivity extends AppCompatActivity {
                 .setTrackSelector(new DefaultTrackSelector(this))
                 .setLoadControl(createLoadControl())
                 .build();
+        cloudStreamManager.setPlayer(player);
         playerView.setPlayer(player);
         playerView.setUseController(false);
         playerView.setKeepScreenOn(true);
@@ -873,12 +883,7 @@ public class PlayerActivity extends AppCompatActivity {
         // 重放（直播和普通视频都用 savedPlaybackUrl）
         if (savedPlaybackUrl != null) {
             useHls = savedPlaybackUrl.contains(".m3u8");
-            com.google.android.exoplayer2.upstream.DataSource.Factory f = () -> new OkHttpExoDataSource(apiManager.getStreamClient());
-            if (useHls) {
-                player.setMediaSource(new com.google.android.exoplayer2.source.hls.HlsMediaSource.Factory(f).createMediaSource(MediaItem.fromUri(savedPlaybackUrl)));
-            } else {
-                player.setMediaSource(new com.google.android.exoplayer2.source.ProgressiveMediaSource.Factory(f, new DefaultExtractorsFactory()).createMediaSource(MediaItem.fromUri(savedPlaybackUrl)));
-            }
+            player.setMediaSource(buildMediaSource(savedPlaybackUrl, useHls, savedPlaybackUsesExternalSubtitles));
             player.prepare();
             player.setPlayWhenReady(true);
             Log.d(TAG, "已切 Google 软解重试: " + savedPlaybackUrl);
@@ -1063,10 +1068,8 @@ public class PlayerActivity extends AppCompatActivity {
         OkHttpExoDataSource.resetLoadedBytes();
         handler.post(() -> {
             String u = cloudStreamManager.getCloudDirectUrl();
-            com.google.android.exoplayer2.upstream.DataSource.Factory f2 = () -> new OkHttpExoDataSource(apiManager.getStreamClient());
-            com.google.android.exoplayer2.source.MediaSource ms = toHls
-                    ? new com.google.android.exoplayer2.source.hls.HlsMediaSource.Factory(f2).createMediaSource(MediaItem.fromUri(u))
-                    : new com.google.android.exoplayer2.source.ProgressiveMediaSource.Factory(f2, new DefaultExtractorsFactory()).createMediaSource(MediaItem.fromUri(u));
+            com.google.android.exoplayer2.source.MediaSource ms =
+                    buildMediaSource(u, toHls, savedPlaybackUsesExternalSubtitles);
             player.stop();
             player.setMediaSource(ms);
             player.prepare();

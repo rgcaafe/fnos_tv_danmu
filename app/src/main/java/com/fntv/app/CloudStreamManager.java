@@ -3,6 +3,7 @@ package com.fntv.app;
 import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
@@ -15,16 +16,28 @@ import com.fntv.app.api.model.ApiResponse;
 import com.fntv.app.api.model.StreamResponse;
 import com.google.android.exoplayer2.C;
 import com.google.android.exoplayer2.Format;
+import com.google.android.exoplayer2.MediaItem;
 import com.google.android.exoplayer2.SimpleExoPlayer;
+import com.google.android.exoplayer2.Tracks;
+import com.google.android.exoplayer2.source.MediaSource;
+import com.google.android.exoplayer2.source.MergingMediaSource;
+import com.google.android.exoplayer2.source.SingleSampleMediaSource;
 import com.google.android.exoplayer2.source.TrackGroup;
 import com.google.android.exoplayer2.source.TrackGroupArray;
 import com.google.android.exoplayer2.trackselection.DefaultTrackSelector;
 import com.google.android.exoplayer2.trackselection.MappingTrackSelector;
+import com.google.android.exoplayer2.trackselection.TrackSelectionOverride;
+import com.google.android.exoplayer2.trackselection.TrackSelectionParameters;
+import com.google.android.exoplayer2.util.MimeTypes;
 import com.google.gson.Gson;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import retrofit2.Call;
 import retrofit2.Response;
@@ -91,6 +104,7 @@ public class CloudStreamManager {
     // Stream API 返回的音轨/字幕信息（供对话框显示标签用）
     private List<StreamResponse.AudioStreamInfo> streamAudioTracks;
     private List<StreamResponse.SubtitleStreamInfo> streamSubtitleTracks;
+    private String subtitleMediaGuid;
 
     // 用户最后一次选择的音轨/字幕标签（供信息面板显示）
     private String lastAudioTrackLabel = "";
@@ -156,6 +170,8 @@ public class CloudStreamManager {
 
     /** 调用 stream API 获取直链并解析（从 loadPlayInfo 回调中调用） */
     public void fetchDirectLink(final String itemGuid, final String mediaGuid) {
+        subtitleMediaGuid = null;
+        streamSubtitleTracks = null;
         if (mediaGuid == null) {
             cb.onStreamDataFailed();
             return;
@@ -188,6 +204,7 @@ public class CloudStreamManager {
                     @Override
                     public void onResponse(Call<ApiResponse<StreamResponse>> call,
                                            Response<ApiResponse<StreamResponse>> r) {
+                        if (!mediaGuid.equals(cb.getMediaGuid())) return;
                         try {
                             Log.d(TAG, "getStream resp code=" + r.code());
                             if (r.isSuccessful() && r.body() != null && r.body().code == 0
@@ -253,6 +270,7 @@ public class CloudStreamManager {
                                 // 音频/字幕流（保存本地副本供音轨切换用）
                                 streamAudioTracks = sd.audioStreams;
                                 streamSubtitleTracks = sd.subtitleStreams;
+                                subtitleMediaGuid = mediaGuid;
                                 info.audioTracks = sd.audioStreams;
                                 info.subtitleTracks = sd.subtitleStreams;
 
@@ -297,10 +315,70 @@ public class CloudStreamManager {
 
                     @Override
                     public void onFailure(Call<ApiResponse<StreamResponse>> call, Throwable t) {
+                        if (!mediaGuid.equals(cb.getMediaGuid())) return;
                         Log.e(TAG, "getStream onFailure: " + t.getMessage());
                         cb.onStreamDataFailed();
                     }
                 });
+    }
+
+    /** 加载飞牛已识别的同目录外挂字幕，保留原始视频流。 */
+    public MediaSource withExternalSubtitles(MediaSource videoSource) {
+        if (subtitleMediaGuid == null || !subtitleMediaGuid.equals(cb.getMediaGuid())
+                || streamSubtitleTracks == null) {
+            return videoSource;
+        }
+        FnApiManager apiManager = cb.getApiManager();
+        SingleSampleMediaSource.Factory factory = new SingleSampleMediaSource.Factory(
+                () -> new OkHttpExoDataSource(apiManager.getClient(), false))
+                .setTreatLoadErrorsAsEndOfStream(true);
+        List<MediaSource> sources = new ArrayList<>();
+        sources.add(videoSource);
+        Set<String> seen = new HashSet<>();
+        for (StreamResponse.SubtitleStreamInfo track : streamSubtitleTracks) {
+            if (track == null || track.isExternal != 1 || track.guid == null || track.guid.trim().isEmpty()) {
+                continue;
+            }
+            String mimeType = externalSubtitleMimeType(track);
+            if (mimeType == null || !seen.add(track.guid)) continue;
+            Uri uri = Uri.parse(apiManager.getApi().downloadSubtitle(track.guid).request().url().toString());
+            String label = track.title == null || track.title.trim().isEmpty() ? "外挂字幕" : "外挂 · " + track.title;
+            MediaItem.SubtitleConfiguration configuration = new MediaItem.SubtitleConfiguration.Builder(uri)
+                    .setId(track.guid)
+                    .setLabel(label)
+                    .setLanguage(track.language)
+                    .setMimeType(mimeType)
+                    .build();
+            sources.add(factory.createMediaSource(configuration, C.TIME_UNSET));
+        }
+        return sources.size() == 1 ? videoSource : new MergingMediaSource(sources.toArray(new MediaSource[0]));
+    }
+
+    static String externalSubtitleMimeType(StreamResponse.SubtitleStreamInfo track) {
+        String mimeType = subtitleMimeType(track.format);
+        if (mimeType == null) mimeType = subtitleMimeType(track.codecName);
+        if (mimeType == null && track.title != null) {
+            int dot = track.title.lastIndexOf('.');
+            if (dot >= 0) mimeType = subtitleMimeType(track.title.substring(dot + 1));
+        }
+        return mimeType;
+    }
+
+    private static String subtitleMimeType(String value) {
+        if (value == null) return null;
+        switch (value.trim().toLowerCase(Locale.ROOT)) {
+            case "srt":
+            case ".srt":
+            case "subrip":
+                return MimeTypes.APPLICATION_SUBRIP;
+            case "ass":
+            case ".ass":
+            case "ssa":
+            case ".ssa":
+                return MimeTypes.TEXT_SSA;
+            default:
+                return null;
+        }
     }
 
     /** 重新加载（切换清晰度时调用，重置云直链状态） */
@@ -491,135 +569,46 @@ public class CloudStreamManager {
                 });
     }
 
-    /** 显示字幕选择弹窗（匹配弹幕设置的美化风格） */
+    /** 从播放器实际加载的字幕轨中选择，包括内嵌轨和外挂轨。 */
     public void showSubtitleTrackDialog(Activity activity) {
-        if (player == null) return;
-        DefaultTrackSelector selector = (DefaultTrackSelector) player.getTrackSelector();
-        MappingTrackSelector.MappedTrackInfo trackInfo = selector.getCurrentMappedTrackInfo();
-        TrackGroupArray groups = (trackInfo != null) ? trackInfo.getTrackGroups(C.TRACK_TYPE_TEXT) : null;
+        SimpleExoPlayer currentPlayer = player;
+        if (currentPlayer == null) return;
 
-        if (groups != null && groups.length > 0) {
-            showSubtitleTracksFromPlayer(activity, selector, groups);
-        } else if (streamSubtitleTracks != null && !streamSubtitleTracks.isEmpty()) {
-            showSubtitleTracksFromStreamApi(activity);
-        } else {
-            Toast.makeText(activity, trackInfo == null ? "字幕信息尚未就绪" : "无可用字幕", Toast.LENGTH_SHORT).show();
-        }
-    }
+        List<String> labels = new ArrayList<>();
+        List<TrackSelectionOverride> overrides = new ArrayList<>();
+        labels.add("关闭字幕");
+        labels.add("默认");
 
-    /** ExoPlayer 有 TrackGroup → 可切换字幕 */
-    private void showSubtitleTracksFromPlayer(Activity activity, DefaultTrackSelector selector, TrackGroupArray groups) {
-        final java.util.ArrayList<String> itemLabels = new java.util.ArrayList<>();
-        final java.util.ArrayList<Integer> itemGroupIdx = new java.util.ArrayList<>();
-        final java.util.ArrayList<Integer> itemTrackIdx = new java.util.ArrayList<>();
-
-        itemLabels.add("关闭字幕");
-        itemGroupIdx.add(-2);
-        itemTrackIdx.add(-2);
-        itemLabels.add("默认");
-        itemGroupIdx.add(-1);
-        itemTrackIdx.add(-1);
-
-        for (int g = 0; g < groups.length; g++) {
-            TrackGroup group = groups.get(g);
-            for (int t = 0; t < group.length; t++) {
-                Format fmt = group.getFormat(t);
-                String label = "字幕" + (itemLabels.size() - 1);
-                if (fmt.language != null && !fmt.language.isEmpty()) {
-                    label += "  " + fmt.language;
-                } else if (streamSubtitleTracks != null && t < streamSubtitleTracks.size()) {
-                    StreamResponse.SubtitleStreamInfo ssi = streamSubtitleTracks.get(t);
-                    if (ssi.language != null && !ssi.language.isEmpty()) label += "  " + ssi.language;
-                }
-                String codecStr = fmt.codecs != null ? fmt.codecs
-                        : (fmt.sampleMimeType != null ? fmt.sampleMimeType.replace("text/", "") : "");
-                if (!codecStr.isEmpty()) label += "  " + codecStr.toUpperCase();
-
-                itemLabels.add(label);
-                itemGroupIdx.add(g);
-                itemTrackIdx.add(t);
+        for (Tracks.Group group : currentPlayer.getCurrentTracks().getGroups()) {
+            if (group.getType() != C.TRACK_TYPE_TEXT) continue;
+            for (int i = 0; i < group.length; i++) {
+                if (!group.isTrackSupported(i)) continue;
+                Format format = group.getTrackFormat(i);
+                String label = "字幕" + (overrides.size() + 1);
+                if (format.label != null && !format.label.isEmpty()) label += "  " + format.label;
+                if (format.language != null && !format.language.isEmpty()) label += "  " + format.language;
+                labels.add(label);
+                overrides.add(new TrackSelectionOverride(group.getMediaTrackGroup(), i));
             }
         }
 
-        final String[] items = itemLabels.toArray(new String[0]);
-        PlayerDialog.list(activity, "选择字幕", items, -1, which -> {
-                    if (which < 0 || which >= itemLabels.size()) return;
-                    int selGroup = itemGroupIdx.get(which);
-                    int selTrack = itemTrackIdx.get(which);
-                    if (selGroup == -2) {
-                        selector.setParameters(
-                            selector.buildUponParameters()
-                                .clearSelectionOverrides(C.TRACK_TYPE_TEXT)
-                                .setRendererDisabled(C.TRACK_TYPE_TEXT, true)
-                                .build()
-                        );
-                    } else if (selGroup >= 0 && selTrack >= 0) {
-                        selector.setParameters(
-                            selector.buildUponParameters()
-                                .clearSelectionOverrides(C.TRACK_TYPE_TEXT)
-                                .setRendererDisabled(C.TRACK_TYPE_TEXT, false)
-                                .setSelectionOverride(C.TRACK_TYPE_TEXT, groups,
-                                    new DefaultTrackSelector.SelectionOverride(selGroup, selTrack))
-                                .build()
-                        );
-                    } else {
-                        selector.setParameters(
-                            selector.buildUponParameters()
-                                .clearSelectionOverrides(C.TRACK_TYPE_TEXT)
-                                .setRendererDisabled(C.TRACK_TYPE_TEXT, false)
-                                .build()
-                        );
-                    }
-                    lastAudioTrackLabel = items[which];
-                    lastSubtitleTrackLabel = items[which];
-                    cb.onTrackChanged();
-                    Toast.makeText(activity, "已切换: " + items[which], Toast.LENGTH_SHORT).show();
-                });
-    }
-
-    /** ExoPlayer 无 TrackGroup（FFmpeg 软解）→ 用 stream API 试切换（语言匹配） */
-    private void showSubtitleTracksFromStreamApi(Activity activity) {
-        final String[] items = new String[streamSubtitleTracks.size() + 1];
-        items[0] = "关闭字幕";
-        for (int i = 0; i < streamSubtitleTracks.size(); i++) {
-            StreamResponse.SubtitleStreamInfo ssi = streamSubtitleTracks.get(i);
-            String lang = ssi.language != null && !ssi.language.isEmpty() ? ssi.language : "未知";
-            String codec = ssi.codecName != null ? ssi.codecName.toUpperCase() : "?";
-            String def = ssi.isDefault != 0 ? " [默认]" : "";
-            items[i + 1] = "字幕" + (i + 1) + "  " + lang + "  " + codec + def;
+        if (overrides.isEmpty()) {
+            Toast.makeText(activity, "无可用字幕", Toast.LENGTH_SHORT).show();
+            return;
         }
+
+        String[] items = labels.toArray(new String[0]);
         PlayerDialog.list(activity, "选择字幕", items, -1, which -> {
-                    if (which < 0) return;
-                    DefaultTrackSelector selector = (DefaultTrackSelector) player.getTrackSelector();
-                    if (which == 0) {
-                        // 关闭字幕
-                        selector.setParameters(
-                            selector.buildUponParameters()
-                                .clearSelectionOverrides(C.TRACK_TYPE_TEXT)
-                                .setRendererDisabled(C.TRACK_TYPE_TEXT, true)
-                                .build()
-                        );
-                    } else {
-                        int idx = which - 1;
-                        if (idx < streamSubtitleTracks.size()) {
-                            StreamResponse.SubtitleStreamInfo sel = streamSubtitleTracks.get(idx);
-                            String lang = sel.language;
-                            if (lang != null && !lang.isEmpty()) {
-                                selector.setParameters(
-                                    selector.buildUponParameters()
-                                        .clearSelectionOverrides(C.TRACK_TYPE_TEXT)
-                                        .setRendererDisabled(C.TRACK_TYPE_TEXT, false)
-                                        .setPreferredTextLanguage(lang)
-                                        .build()
-                                );
-                            }
-                        }
-                    }
-                    lastAudioTrackLabel = items[which];
-                    lastSubtitleTrackLabel = items[which];
-                    cb.onTrackChanged();
-                    Toast.makeText(activity, "已切换: " + items[which], Toast.LENGTH_SHORT).show();
-                });
+            if (currentPlayer != player || which < 0 || which >= items.length) return;
+            TrackSelectionParameters.Builder selection = currentPlayer.getTrackSelectionParameters().buildUpon()
+                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, which == 0);
+            if (which >= 2) selection.setOverrideForType(overrides.get(which - 2));
+            currentPlayer.setTrackSelectionParameters(selection.build());
+            lastSubtitleTrackLabel = items[which];
+            cb.onTrackChanged();
+            Toast.makeText(activity, "已切换: " + items[which], Toast.LENGTH_SHORT).show();
+        });
     }
 
     // ========== 内部 ==========
