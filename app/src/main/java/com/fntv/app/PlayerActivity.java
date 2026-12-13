@@ -745,6 +745,7 @@ public class PlayerActivity extends AppCompatActivity {
                         return;
                     }
 
+                    updateTitle();
                     // 获取直链信息，获取完后开始播放
                     cloudStreamManager.fetchDirectLink(itemGuid, mediaGuid);
                 }
