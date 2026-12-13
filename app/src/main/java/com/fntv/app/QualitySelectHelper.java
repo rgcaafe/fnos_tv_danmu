@@ -1,7 +1,6 @@
 package com.fntv.app;
 
 import android.app.Activity;
-import android.content.SharedPreferences;
 import android.util.Log;
 
 import com.fntv.app.api.FnApiManager;
@@ -13,6 +12,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import retrofit2.Call;
@@ -23,11 +23,9 @@ public class QualitySelectHelper {
     private static final String TAG = "QualitySelect";
     private final Activity activity;
     private final FnApiManager apiManager;
-    private final SharedPreferences prefs;
     private final QualityCallback qCallback;
-    private List<QualityOption> options;
-    private int selectedIndex = 0;
-    private StreamResponse streamData; // 缓存的 stream 响应（用于 play/play 请求）
+    private String preferredResolution;
+    private int mediaVersion;
 
     /** 画质选项 */
     public static class QualityOption {
@@ -50,31 +48,51 @@ public class QualitySelectHelper {
 
     /** 切换回调 */
     public interface QualityCallback {
-        void onQualityChanged(int level);
+        void onOriginalSelected();
         void onPlayLinkChanged(String playLink, String resolution, int bitrate);
         String getMediaGuid();
         String getAccount();
         long getPlaybackPosition(); // 当前播放进度（秒）
     }
 
-    public QualitySelectHelper(Activity activity, FnApiManager apiManager, SharedPreferences prefs, QualityCallback qCallback) {
-        this.activity = activity;
-        this.apiManager = apiManager;
-        this.prefs = prefs;
-        this.qCallback = qCallback;
-        this.selectedIndex = prefs.getInt("stream_quality_idx_" + qCallback.getMediaGuid(), 0);
+    interface PlayLinkCallback {
+        void onResult(String playLink, QualityOption option);
     }
 
-    /** 获取当前选项 label */
-    public String getCurrentLabel() {
-        if (options != null && selectedIndex >= 0 && selectedIndex < options.size()) {
-            return options.get(selectedIndex).label;
+    public QualitySelectHelper(Activity activity, FnApiManager apiManager, QualityCallback qCallback) {
+        this.activity = activity;
+        this.apiManager = apiManager;
+        this.qCallback = qCallback;
+    }
+
+    void onMediaChanged() {
+        mediaVersion++;
+    }
+
+    String getPreferredResolution() {
+        return preferredResolution;
+    }
+
+    void setPreferredResolution(String resolution) {
+        preferredResolution = resolution;
+    }
+
+    void resolvePreferredQuality(StreamResponse stream, long startTs, PlayLinkCallback callback) {
+        if (preferredResolution != null && stream != null && stream.qualities != null) {
+            List<QualityOption> options = buildOptions(stream.qualities);
+            QualityOption option = options.get(findOption(options, preferredResolution));
+            if (!option.isOriginal) {
+                requestPlayLink(stream, option, startTs, callback);
+                return;
+            }
         }
-        return "原画";
+        callback.onResult(null, null);
     }
 
     /** 加载画质列表并显示弹窗 */
-    public void showQualityDialog() {
+    public void showQualityDialog(String currentResolution) {
+        if (qCallback.getMediaGuid() == null) return;
+        final int version = mediaVersion;
         Map<String, Object> body = new HashMap<>();
         Map<String, Object> header = new HashMap<>();
         header.put("User-Agent", new String[]{"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"});
@@ -97,18 +115,15 @@ public class QualitySelectHelper {
             @Override
             public void onResponse(retrofit2.Call<ApiResponse<StreamResponse>> call,
                                    retrofit2.Response<ApiResponse<StreamResponse>> response) {
+                if (version != mediaVersion || activity.isFinishing() || activity.isDestroyed()) return;
                 if (!response.isSuccessful() || response.body() == null || response.body().code != 0
                         || response.body().data == null || response.body().data.qualities == null
                         || response.body().data.qualities.isEmpty()) {
                     Log.w(TAG, "画质列表为空");
-                    if (activity != null && !activity.isFinishing()) {
-                        PlayerDialog.message(activity, "画质选择", "无可用画质");
-                    }
+                    PlayerDialog.message(activity, "画质选择", "无可用画质");
                     return;
                 }
-                streamData = response.body().data;
-                options = buildOptions(streamData.qualities);
-                showDialog();
+                showDialog(response.body().data, currentResolution, version);
             }
 
             @Override
@@ -119,10 +134,10 @@ public class QualitySelectHelper {
     }
 
     /** 构建画质选项 */
-    private List<QualityOption> buildOptions(List<StreamResponse.Quality> qualities) {
+    private static List<QualityOption> buildOptions(List<StreamResponse.Quality> qualities) {
         Map<String, List<StreamResponse.Quality>> groups = new HashMap<>();
         for (StreamResponse.Quality q : qualities) {
-            if (q.resolution == null || q.resolution.isEmpty()) continue;
+            if (q == null || q.resolution == null || q.resolution.isEmpty()) continue;
             if (!groups.containsKey(q.resolution)) groups.put(q.resolution, new ArrayList<StreamResponse.Quality>());
             groups.get(q.resolution).add(q);
         }
@@ -148,7 +163,7 @@ public class QualitySelectHelper {
     /** 分辨率转可比对数字（4K→2160, 1080→1080, 720→720） */
     private static int resToNum(String res) {
         if (res == null) return 0;
-        String up = res.toUpperCase();
+        String up = res.toUpperCase(Locale.ROOT);
         if (up.contains("K")) {
             // "4K" / "4k" → 2160
             try {
@@ -162,56 +177,77 @@ public class QualitySelectHelper {
     /** 分辨率显示标签（4K→"4K", 1080→"1080p"） */
     private static String formatResLabel(String res) {
         if (res == null) return "";
-        String up = res.toUpperCase();
+        String up = res.toUpperCase(Locale.ROOT);
         if (up.contains("K")) return up; // "4K" → "4K"
         return res + "p";
     }
 
-    /** 显示画质选择弹窗 */
-    private void showDialog() {
-        if (options == null || options.isEmpty()) return;
+    static boolean sameResolution(String first, String second) {
+        return first != null && second != null
+                && resolutionKey(first).equals(resolutionKey(second));
+    }
 
-        final String[] items = new String[options.size()];
+    private static String resolutionKey(String resolution) {
+        String key = resolution.trim().toLowerCase(Locale.ROOT);
+        if (key.equals("原画") || key.equals("原片") || key.equals("original")) return "";
+        if (key.matches("[0-9]{3,4}p?|[0-9]{1,2}k")) return String.valueOf(resToNum(key));
+        return key;
+    }
+
+    private static int findOption(List<QualityOption> options, String resolution) {
+        for (int i = 0; i < options.size(); i++) {
+            if (sameResolution(options.get(i).resolution, resolution)) return i;
+        }
+        return 0;
+    }
+
+    private void showDialog(StreamResponse stream, String currentResolution, int version) {
+        List<QualityOption> options = buildOptions(stream.qualities);
+        int currentIndex = findOption(options, currentResolution);
+        String[] items = new String[options.size()];
         for (int i = 0; i < options.size(); i++) {
             items[i] = options.get(i).label;
         }
 
-        PlayerDialog.list(activity, "画质选择", items, selectedIndex, which -> {
-            if (which < 0 || which >= options.size() || which == selectedIndex) return;
-            selectedIndex = which;
+        PlayerDialog.list(activity, "画质选择", items, currentIndex, which -> {
+            if (version != mediaVersion || which < 0 || which >= options.size()) return;
             QualityOption selected = options.get(which);
-            prefs.edit().putInt("stream_quality_idx_" + qCallback.getMediaGuid(), selectedIndex).apply();
+            setPreferredResolution(selected.resolution);
+            // 选中回退后的当前画质也会更新后续剧集的偏好。
+            mediaVersion++;
+            if (which == currentIndex) return;
             if (selected.isOriginal) {
-                qCallback.onQualityChanged(which);
+                qCallback.onOriginalSelected();
             } else {
-                switchToQuality(selected);
+                requestPlayLink(stream, selected, qCallback.getPlaybackPosition(), (link, option) -> {
+                    if (link == null) qCallback.onPlayLinkChanged("", "", 0);
+                    else qCallback.onPlayLinkChanged(link, option.resolution, option.bitrate);
+                });
             }
         });
     }
 
-    /** 非原画：调 play/play 获取新链接后切换 */
-    private void switchToQuality(QualityOption selected) {
-        if (streamData == null) return;
-        long startTs = qCallback.getPlaybackPosition();
-
+    private void requestPlayLink(StreamResponse stream, QualityOption selected,
+                                 long startTs, PlayLinkCallback callback) {
+        final int version = mediaVersion;
         Map<String, Object> body = new HashMap<>();
         body.put("media_guid", qCallback.getMediaGuid());
-        if (streamData.videoStream != null) {
-            body.put("video_guid", streamData.videoStream.guid != null ? streamData.videoStream.guid : "");
-            body.put("video_encoder", streamData.videoStream.codecName != null ? streamData.videoStream.codecName : "");
+        if (stream.videoStream != null) {
+            body.put("video_guid", stream.videoStream.guid != null ? stream.videoStream.guid : "");
+            body.put("video_encoder", stream.videoStream.codecName != null ? stream.videoStream.codecName : "");
         }
         body.put("resolution", selected.resolution);
         body.put("bitrate", selected.bitrate);
         body.put("startTimestamp", startTs);
 
-        if (streamData.audioStreams != null && !streamData.audioStreams.isEmpty()) {
-            StreamResponse.AudioStreamInfo a = streamData.audioStreams.get(0);
+        if (stream.audioStreams != null && !stream.audioStreams.isEmpty()) {
+            StreamResponse.AudioStreamInfo a = stream.audioStreams.get(0);
             body.put("audio_encoder", a.codecName != null ? a.codecName : "");
             body.put("audio_guid", a.guid != null ? a.guid : "");
             body.put("channels", a.channels);
         }
-        if (streamData.subtitleStreams != null && !streamData.subtitleStreams.isEmpty()) {
-            body.put("subtitle_guid", streamData.subtitleStreams.get(0).guid != null ? streamData.subtitleStreams.get(0).guid : "");
+        if (stream.subtitleStreams != null && !stream.subtitleStreams.isEmpty()) {
+            body.put("subtitle_guid", stream.subtitleStreams.get(0).guid != null ? stream.subtitleStreams.get(0).guid : "");
         }
 
         Log.d(TAG, "play/play 请求: " + new com.google.gson.Gson().toJson(body));
@@ -220,24 +256,24 @@ public class QualitySelectHelper {
             @Override
             public void onResponse(retrofit2.Call<ApiResponse<PlayLinkResponse>> call,
                                    retrofit2.Response<ApiResponse<PlayLinkResponse>> response) {
+                if (version != mediaVersion || activity.isFinishing() || activity.isDestroyed()) return;
                 if (response.isSuccessful() && response.body() != null && response.body().code == 0
                         && response.body().data != null && response.body().data.playLink != null
                         && !response.body().data.playLink.isEmpty()) {
                     String playLink = response.body().data.playLink;
                     Log.d(TAG, "play/play 返回 link=" + playLink);
-                    qCallback.onPlayLinkChanged(playLink, selected.resolution, selected.bitrate);
+                    callback.onResult(playLink, selected);
                 } else {
                     Log.w(TAG, "play/play 失败，使用原画重试");
-                    selectedIndex = 0;
-                    qCallback.onQualityChanged(0);
+                    callback.onResult(null, null);
                 }
             }
 
             @Override
             public void onFailure(Call<ApiResponse<PlayLinkResponse>> call, Throwable t) {
                 Log.e(TAG, "play/play 请求失败: " + t.getMessage());
-                selectedIndex = 0;
-                qCallback.onQualityChanged(0);
+                if (version != mediaVersion || activity.isFinishing() || activity.isDestroyed()) return;
+                callback.onResult(null, null);
             }
         });
     }
