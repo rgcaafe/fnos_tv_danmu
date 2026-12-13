@@ -125,13 +125,19 @@ public final class SettingsScreen {
         host.onCheckUpdate(update);
         about.addView(divider(activity));
 
-        about.addView(clickableRow(activity, "问题反馈", null,
-                R.drawable.bg_row_last, v -> host.onFeedback()));
+        View feedback = clickableRow(activity, "问题反馈", null,
+                R.drawable.bg_row_last, v -> host.onFeedback());
+        about.addView(feedback);
         container.addView(about);
 
         // ===== 退出 =====
         LinearLayout logoutCard = group(activity);
         LinearLayout logout = plainRow(activity);
+        logout.setFocusable(true);
+        feedback.setId(View.generateViewId());
+        logout.setId(View.generateViewId());
+        feedback.setNextFocusDownId(logout.getId());
+        logout.setNextFocusUpId(feedback.getId());
         logout.setBackgroundResource(R.drawable.bg_row_single);
         if (android.os.Build.VERSION.SDK_INT >= 26) {
             logout.setDefaultFocusHighlightEnabled(false);
