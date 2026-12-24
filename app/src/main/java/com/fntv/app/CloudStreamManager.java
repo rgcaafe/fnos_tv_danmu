@@ -3,6 +3,7 @@ package com.fntv.app;
 import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
@@ -15,16 +16,25 @@ import com.fntv.app.api.model.ApiResponse;
 import com.fntv.app.api.model.StreamResponse;
 import com.google.android.exoplayer2.C;
 import com.google.android.exoplayer2.Format;
+import com.google.android.exoplayer2.MediaItem;
 import com.google.android.exoplayer2.SimpleExoPlayer;
+import com.google.android.exoplayer2.source.MediaSource;
+import com.google.android.exoplayer2.source.MergingMediaSource;
+import com.google.android.exoplayer2.source.SingleSampleMediaSource;
 import com.google.android.exoplayer2.source.TrackGroup;
 import com.google.android.exoplayer2.source.TrackGroupArray;
 import com.google.android.exoplayer2.trackselection.DefaultTrackSelector;
 import com.google.android.exoplayer2.trackselection.MappingTrackSelector;
+import com.google.android.exoplayer2.util.MimeTypes;
 import com.google.gson.Gson;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import retrofit2.Call;
 import retrofit2.Response;
@@ -94,6 +104,7 @@ public class CloudStreamManager {
     // Stream API 返回的音轨/字幕信息（供对话框显示标签用）
     private List<StreamResponse.AudioStreamInfo> streamAudioTracks;
     private List<StreamResponse.SubtitleStreamInfo> streamSubtitleTracks;
+    private String subtitleMediaGuid;
 
     // 用户最后一次选择的音轨/字幕标签（供信息面板显示）
     private String lastAudioTrackLabel = "";
@@ -240,6 +251,7 @@ public class CloudStreamManager {
                                 // 音频/字幕流（保存本地副本供音轨切换用）
                                 streamAudioTracks = sd.audioStreams;
                                 streamSubtitleTracks = sd.subtitleStreams;
+                                subtitleMediaGuid = mediaGuid;
                                 info.audioTracks = sd.audioStreams;
                                 info.subtitleTracks = sd.subtitleStreams;
 
@@ -314,9 +326,70 @@ public class CloudStreamManager {
         updateCloudBtnText();
     }
 
+    /** 加载飞牛已识别的同目录外挂字幕，保留原始视频流。 */
+    public MediaSource withExternalSubtitles(MediaSource videoSource) {
+        if (subtitleMediaGuid == null || !subtitleMediaGuid.equals(cb.getMediaGuid())
+                || streamSubtitleTracks == null) {
+            return videoSource;
+        }
+        FnApiManager apiManager = cb.getApiManager();
+        SingleSampleMediaSource.Factory factory = new SingleSampleMediaSource.Factory(
+                () -> new OkHttpExoDataSource(apiManager.getClient(), false))
+                .setTreatLoadErrorsAsEndOfStream(true);
+        List<MediaSource> sources = new ArrayList<>();
+        sources.add(videoSource);
+        Set<String> seen = new HashSet<>();
+        for (StreamResponse.SubtitleStreamInfo track : streamSubtitleTracks) {
+            if (track == null || track.isExternal != 1 || track.guid == null || track.guid.trim().isEmpty()) {
+                continue;
+            }
+            String mimeType = externalSubtitleMimeType(track);
+            if (mimeType == null || !seen.add(track.guid)) continue;
+            Uri uri = Uri.parse(apiManager.getApi().downloadSubtitle(track.guid).request().url().toString());
+            String label = track.title == null || track.title.trim().isEmpty() ? "外挂字幕" : "外挂 · " + track.title;
+            MediaItem.SubtitleConfiguration configuration = new MediaItem.SubtitleConfiguration.Builder(uri)
+                    .setId(track.guid)
+                    .setLabel(label)
+                    .setLanguage(track.language)
+                    .setMimeType(mimeType)
+                    .build();
+            sources.add(factory.createMediaSource(configuration, C.TIME_UNSET));
+        }
+        return sources.size() == 1 ? videoSource : new MergingMediaSource(sources.toArray(new MediaSource[0]));
+    }
+
+    private static String externalSubtitleMimeType(StreamResponse.SubtitleStreamInfo track) {
+        String mimeType = subtitleMimeType(track.format);
+        if (mimeType == null) mimeType = subtitleMimeType(track.codecName);
+        if (mimeType == null && track.title != null) {
+            int dot = track.title.lastIndexOf('.');
+            if (dot >= 0) mimeType = subtitleMimeType(track.title.substring(dot + 1));
+        }
+        return mimeType;
+    }
+
+    private static String subtitleMimeType(String value) {
+        if (value == null) return null;
+        switch (value.trim().toLowerCase(Locale.ROOT)) {
+            case "srt":
+            case ".srt":
+            case "subrip":
+                return MimeTypes.APPLICATION_SUBRIP;
+            case "ass":
+            case ".ass":
+            case "ssa":
+            case ".ssa":
+                return MimeTypes.TEXT_SSA;
+            default:
+                return null;
+        }
+    }
+
     /** 重新加载（切换清晰度时调用，重置云直链状态） */
     public void resetForMediaLoad() {
         streamRequestId++;
+        subtitleMediaGuid = null;
+        streamSubtitleTracks = null;
         cloudDirectUrl = "";
         isStrmFile = false;
         qualityCount = 0;
@@ -515,11 +588,17 @@ public class CloudStreamManager {
         if (player == null) return;
         DefaultTrackSelector selector = (DefaultTrackSelector) player.getTrackSelector();
         MappingTrackSelector.MappedTrackInfo trackInfo = selector.getCurrentMappedTrackInfo();
-        TrackGroupArray groups = (trackInfo != null) ? trackInfo.getTrackGroups(C.TRACK_TYPE_TEXT) : null;
-
-        if (groups != null && groups.length > 0) {
-            showSubtitleTracksFromPlayer(activity, selector, groups);
-        } else if (streamSubtitleTracks != null && !streamSubtitleTracks.isEmpty()) {
+        if (trackInfo != null) {
+            for (int rendererIndex = 0; rendererIndex < trackInfo.getRendererCount(); rendererIndex++) {
+                if (trackInfo.getRendererType(rendererIndex) != C.TRACK_TYPE_TEXT) continue;
+                TrackGroupArray groups = trackInfo.getTrackGroups(rendererIndex);
+                if (groups.length > 0) {
+                    showSubtitleTracksFromPlayer(activity, selector, rendererIndex, groups);
+                    return;
+                }
+            }
+        }
+        if (streamSubtitleTracks != null && !streamSubtitleTracks.isEmpty()) {
             showSubtitleTracksFromStreamApi(activity);
         } else {
             Toast.makeText(activity, trackInfo == null ? "字幕信息尚未就绪" : "无可用字幕", Toast.LENGTH_SHORT).show();
@@ -527,7 +606,7 @@ public class CloudStreamManager {
     }
 
     /** ExoPlayer 有 TrackGroup → 可切换字幕 */
-    private void showSubtitleTracksFromPlayer(Activity activity, DefaultTrackSelector selector, TrackGroupArray groups) {
+    private void showSubtitleTracksFromPlayer(Activity activity, DefaultTrackSelector selector, int rendererIndex, TrackGroupArray groups) {
         final java.util.ArrayList<String> itemLabels = new java.util.ArrayList<>();
         final java.util.ArrayList<Integer> itemGroupIdx = new java.util.ArrayList<>();
         final java.util.ArrayList<Integer> itemTrackIdx = new java.util.ArrayList<>();
@@ -544,6 +623,7 @@ public class CloudStreamManager {
             for (int t = 0; t < group.length; t++) {
                 Format fmt = group.getFormat(t);
                 String label = "字幕" + (itemLabels.size() - 1);
+                if (fmt.label != null && !fmt.label.isEmpty()) label += "  " + fmt.label;
                 if (fmt.language != null && !fmt.language.isEmpty()) {
                     label += "  " + fmt.language;
                 } else if (streamSubtitleTracks != null && t < streamSubtitleTracks.size()) {
@@ -568,24 +648,24 @@ public class CloudStreamManager {
                     if (selGroup == -2) {
                         selector.setParameters(
                             selector.buildUponParameters()
-                                .clearSelectionOverrides(C.TRACK_TYPE_TEXT)
-                                .setRendererDisabled(C.TRACK_TYPE_TEXT, true)
+                                .clearSelectionOverrides(rendererIndex)
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                                 .build()
                         );
                     } else if (selGroup >= 0 && selTrack >= 0) {
                         selector.setParameters(
                             selector.buildUponParameters()
-                                .clearSelectionOverrides(C.TRACK_TYPE_TEXT)
-                                .setRendererDisabled(C.TRACK_TYPE_TEXT, false)
-                                .setSelectionOverride(C.TRACK_TYPE_TEXT, groups,
+                                .clearSelectionOverrides(rendererIndex)
+                                .setSelectionOverride(rendererIndex, groups,
                                     new DefaultTrackSelector.SelectionOverride(selGroup, selTrack))
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                                 .build()
                         );
                     } else {
                         selector.setParameters(
                             selector.buildUponParameters()
-                                .clearSelectionOverrides(C.TRACK_TYPE_TEXT)
-                                .setRendererDisabled(C.TRACK_TYPE_TEXT, false)
+                                .clearSelectionOverrides(rendererIndex)
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                                 .build()
                         );
                     }
@@ -614,8 +694,7 @@ public class CloudStreamManager {
                         // 关闭字幕
                         selector.setParameters(
                             selector.buildUponParameters()
-                                .clearSelectionOverrides(C.TRACK_TYPE_TEXT)
-                                .setRendererDisabled(C.TRACK_TYPE_TEXT, true)
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                                 .build()
                         );
                     } else {
@@ -626,8 +705,7 @@ public class CloudStreamManager {
                             if (lang != null && !lang.isEmpty()) {
                                 selector.setParameters(
                                     selector.buildUponParameters()
-                                        .clearSelectionOverrides(C.TRACK_TYPE_TEXT)
-                                        .setRendererDisabled(C.TRACK_TYPE_TEXT, false)
+                                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                                         .setPreferredTextLanguage(lang)
                                         .build()
                                 );

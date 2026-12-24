@@ -27,6 +27,7 @@ public class OkHttpExoDataSource extends BaseDataSource {
             new java.util.HashMap<>();
 
     private final OkHttpClient client;
+    private final boolean mediaTransfer;
     private String rangeKey;
     private long rangePosition;
 
@@ -40,8 +41,13 @@ public class OkHttpExoDataSource extends BaseDataSource {
     public static void setChunkedMode(int bytes) { chunkSize = bytes; }
 
     public OkHttpExoDataSource(OkHttpClient client) {
+        this(client, true);
+    }
+
+    OkHttpExoDataSource(OkHttpClient client, boolean mediaTransfer) {
         super(true);
         this.client = client;
+        this.mediaTransfer = mediaTransfer;
     }
 
     /** 播放新一集/切换画质时清空已下载统计 */
@@ -93,24 +99,24 @@ public class OkHttpExoDataSource extends BaseDataSource {
 
     @Override
     public long open(DataSpec dataSpec) throws IOException {
-        rangeKey = dataSpec.uri.toString();
+        rangeKey = mediaTransfer ? dataSpec.uri.toString() : null;
         rangePosition = dataSpec.position;
         Request.Builder builder = new Request.Builder()
                 .url(dataSpec.uri.toString());
 
         // 分块模式：每次只请求 chunkSize 字节（如 10MB），避免云盘风控
         long rangeEnd = -1;
-        if (chunkSize > 0 && dataSpec.length > chunkSize) {
+        if (mediaTransfer && chunkSize > 0 && dataSpec.length > chunkSize) {
             rangeEnd = dataSpec.position + chunkSize - 1;
         }
         String range = rangeEnd > 0
                 ? "bytes=" + dataSpec.position + "-" + rangeEnd
                 : "bytes=" + dataSpec.position + "-";
-        builder.header("Range", range);
+        if (mediaTransfer || dataSpec.position != 0) builder.header("Range", range);
         builder.header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
 
         // 云盘直链 Cookie
-        if (!cloudCookie.isEmpty()) {
+        if (mediaTransfer && !cloudCookie.isEmpty()) {
             builder.header("Cookie", cloudCookie);
         }
 
@@ -122,8 +128,10 @@ public class OkHttpExoDataSource extends BaseDataSource {
 
         response = client.newCall(builder.build()).execute();
 
-        lastResponseCode = response.code();
-        lastContentType = response.header("Content-Type", "");
+        if (mediaTransfer) {
+            lastResponseCode = response.code();
+            lastContentType = response.header("Content-Type", "");
+        }
 
         if (response.code() != 200 && response.code() != 206) {
             response.close();
@@ -132,20 +140,21 @@ public class OkHttpExoDataSource extends BaseDataSource {
         String ct = response.header("Content-Type");
         long len = response.body() != null ? response.body().contentLength() : -1;
         // 解析总大小：206 响应优先取 Content-Range 中的完整长度
-        lastTotalLength = 0;
+        long totalLength = 0;
         String contentRange = response.header("Content-Range");
         if (contentRange != null) {
             int slash = contentRange.lastIndexOf('/');
             if (slash >= 0) {
                 try {
                     String total = contentRange.substring(slash + 1).trim();
-                    if (!"*".equals(total)) lastTotalLength = Long.parseLong(total);
+                    if (!"*".equals(total)) totalLength = Long.parseLong(total);
                 } catch (NumberFormatException ignored) {}
             }
         }
-        if (lastTotalLength <= 0 && response.code() == 200 && len > 0) lastTotalLength = len;
+        if (totalLength <= 0 && response.code() == 200 && len > 0) totalLength = len;
+        if (mediaTransfer) lastTotalLength = totalLength;
         Log.d(TAG, "open: code=" + response.code() + " type=" + ct + " len=" + len
-                + " total=" + lastTotalLength);
+                + " total=" + totalLength);
 
         InputStream rawIn = response.body().byteStream();
         bufferedInput = new BufferedInputStream(rawIn, 65536);
@@ -156,7 +165,7 @@ public class OkHttpExoDataSource extends BaseDataSource {
 
         // 返回实际可读长度（分块模式下不超过 chunkSize）
         long contentLen = response.body().contentLength();
-        if (chunkSize > 0 && contentLen > chunkSize) contentLen = chunkSize;
+        if (mediaTransfer && chunkSize > 0 && contentLen > chunkSize) contentLen = chunkSize;
         return contentLen;
     }
 
@@ -164,9 +173,9 @@ public class OkHttpExoDataSource extends BaseDataSource {
     public int read(byte[] buffer, int offset, int readLength) throws IOException {
         if (bufferedInput == null) return -1;
         // 分块模式下，读完块大小后截断
-        if (chunkSize > 0 && bytesRead >= chunkSize) return -1;
+        if (mediaTransfer && chunkSize > 0 && bytesRead >= chunkSize) return -1;
         int maxRead = readLength;
-        if (chunkSize > 0) maxRead = (int) Math.min(readLength, chunkSize - bytesRead);
+        if (mediaTransfer && chunkSize > 0) maxRead = (int) Math.min(readLength, chunkSize - bytesRead);
         int n = bufferedInput.read(buffer, offset, maxRead);
         if (n > 0) {
             bytesRead += n;

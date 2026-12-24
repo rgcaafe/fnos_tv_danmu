@@ -101,6 +101,7 @@ public class StreamResponse {
         public String guid;
         public String title;
         public String language;
+        public String format;
         @SerializedName("codec_name")
         public String codecName;
         @SerializedName("is_external")
