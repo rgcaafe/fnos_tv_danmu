@@ -97,6 +97,7 @@ public class CloudStreamManager {
     private String[] qualityUrls;
     private int qualityCount = 0;
     private int streamRequestId;
+    private boolean preferredDirectQualityMatched;
 
     // ExoPlayer 引用（用于音轨/字幕切换，由外部注入）
     private SimpleExoPlayer player;
@@ -156,6 +157,10 @@ public class CloudStreamManager {
         return !cloudDirectUrl.isEmpty() || (cloudDirectMode && qualityCount > 0);
     }
 
+    boolean usesPreferredDirectQuality() {
+        return usesDirectPlayback() && preferredDirectQualityMatched;
+    }
+
     /** 获取当前直链 URL（用于 switchMediaSource 等） */
     public String getCloudDirectUrl() { return cloudDirectUrl; }
 
@@ -210,7 +215,9 @@ public class CloudStreamManager {
                     @Override
                     public void onResponse(Call<ApiResponse<StreamResponse>> call,
                                            Response<ApiResponse<StreamResponse>> r) {
-                        if (requestId != streamRequestId) return;
+                        if (requestId != streamRequestId) {
+                            return;
+                        }
                         StreamResponse sd;
                         try {
                             Log.d(TAG, "getStream resp code=" + r.code());
@@ -282,7 +289,9 @@ public class CloudStreamManager {
 
                     @Override
                     public void onFailure(Call<ApiResponse<StreamResponse>> call, Throwable t) {
-                        if (requestId != streamRequestId) return;
+                        if (requestId != streamRequestId) {
+                            return;
+                        }
                         Log.e(TAG, "getStream onFailure: " + t.getMessage());
                         cb.onStreamDataFailed();
                     }
@@ -329,6 +338,7 @@ public class CloudStreamManager {
                 if (QualitySelectHelper.sameResolution(qualities.get(i).resolution, preferred)
                         && (!isStrmFile || !qualityUrls[i].isEmpty())) {
                     qualityIndex = i;
+                    preferredDirectQualityMatched = true;
                     break;
                 }
             }
@@ -407,6 +417,7 @@ public class CloudStreamManager {
     /** 重新加载（切换清晰度时调用，重置云直链状态） */
     public void resetForMediaLoad() {
         streamRequestId++;
+        preferredDirectQualityMatched = false;
         subtitleMediaGuid = null;
         streamSubtitleTracks = null;
         cloudDirectUrl = "";
@@ -444,7 +455,9 @@ public class CloudStreamManager {
             System.arraycopy(qualityLabels, 0, items, 0, qualityCount);
             items[qualityCount] = "切换到代理模式";
             PlayerDialog.list(cb.getContext(), "播放设置", items, qualityIndex, which -> {
-                if (requestId != streamRequestId || which < 0) return;
+                if (requestId != streamRequestId || which < 0) {
+                    return;
+                }
                 if (which < qualityCount) {
                     qualityIndex = which;
                     cb.onResolutionSelected(qualityLabels[which]);
@@ -465,7 +478,9 @@ public class CloudStreamManager {
             // 代理模式：切换到直链
             PlayerDialog.list(cb.getContext(), "播放设置",
                     new String[]{"切换到直链模式"}, -1, which -> {
-                        if (requestId != streamRequestId) return;
+                        if (requestId != streamRequestId) {
+                            return;
+                        }
                         cloudDirectMode = true;
                         sp.edit().putBoolean("cloud_direct_mode", true).apply();
                         updateCloudBtnText();
