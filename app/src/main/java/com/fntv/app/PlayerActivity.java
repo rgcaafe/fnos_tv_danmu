@@ -3,14 +3,19 @@ package com.fntv.app;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.Gravity;
+import android.view.LayoutInflater;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.Display;
 import android.view.Window;
@@ -20,6 +25,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import android.content.pm.ActivityInfo;
 import com.fntv.app.api.FnApiManager;
 import com.fntv.app.api.model.*;
+import com.fntv.app.core.Prefs;
 import com.fntv.app.ui.Ui;
 import com.google.android.exoplayer2.*;
 import com.google.android.exoplayer2.source.ProgressiveMediaSource;
@@ -28,6 +34,7 @@ import com.google.android.exoplayer2.source.DefaultMediaSourceFactory;
 import com.google.android.exoplayer2.extractor.DefaultExtractorsFactory;
 import com.google.android.exoplayer2.trackselection.DefaultTrackSelector;
 import com.google.android.exoplayer2.ui.PlayerView;
+import com.google.android.exoplayer2.ui.SubtitleView;
 import com.google.android.exoplayer2.ui.CaptionStyleCompat;
 import java.util.HashMap;
 import java.util.List;
@@ -46,7 +53,7 @@ public class PlayerActivity extends AppCompatActivity {
     private android.widget.ImageView btnBack;
     private ImageView btnLock;
     private TextView tvTitle, tvDanmuStatus, tvDanmuMatch, tvSpeedHint, infoTextAudio, infoTextExtra;
-    private Button btnCloudMode, btnBrightness, btnSkip;
+    private Button btnCloudMode, btnBrightness, btnSkip, btnSubtitleStyle;
     private boolean introSkipped = false, outroSkipped = false;
     private float speedBeforeLongPress = 1.0f;
     private DanmuView danmuView;
@@ -93,6 +100,24 @@ public class PlayerActivity extends AppCompatActivity {
     private String customPlayLink = "";     // 非原画时的 play_link
     private static final String TAG = "Player";
 
+    private static final int GESTURE_NONE = 0;
+    private static final int GESTURE_SEEK = 1;
+    private static final int GESTURE_BRIGHTNESS = 2;
+    private static final int GESTURE_VOLUME = 3;
+    private static final long GESTURE_OVERLAY_HIDE_MS = 1200L;
+    private static final int GESTURE_UI_NONE = 0;
+    private static final int GESTURE_UI_PILL = 1;
+    private static final int GESTURE_UI_SEEK = 2;
+
+    private AudioManager audioManager;
+    private View gestureOverlay, gesturePill, gestureSeekGroup;
+    private ImageView gesturePillIcon;
+    private ProgressBar gesturePillBar;
+    private TextView gestureSeekTime;
+    private SeekBar gestureSeekBar;
+    private int gestureUiMode = GESTURE_UI_NONE;
+    private int gestureHideGeneration = 0;
+
     private static final int[] RATIO_MODES = {0, 1, 2};
     private static final String[] RATIO_LABELS = {"适应", "拉伸", "缩放"};
     private String actualVideoDecoder = "";
@@ -122,6 +147,7 @@ public class PlayerActivity extends AppCompatActivity {
         }
 
         apiManager = FnApiManager.getInstance();
+        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         SharedPreferences prefs = getSharedPreferences("fntv_prefs", MODE_PRIVATE);
         baseUrl = prefs.getString("host", "").replaceAll("/+$", "");
         isHwDecode = "hardware".equals(prefs.getString("decoder_mode", "hardware"));
@@ -206,21 +232,46 @@ public class PlayerActivity extends AppCompatActivity {
             playerView.getSubtitleView().setVisibility(View.GONE);
             subtitleMerge.setSubtitleView(playerView.getSubtitleView());
         }
+        applySubtitleStyle();
+        // 窗口尺寸变化（横竖屏/分屏）时重算字幕位置
+        final int[] lastRootHeight = {playerRoot.getHeight()};
+        playerRoot.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            int h = b - t;
+            if (h > 0 && h != lastRootHeight[0]) {
+                lastRootHeight[0] = h;
+                applySubtitleStyle();
+            }
+        });
 
         findViewById(android.R.id.content).setOnTouchListener(new View.OnTouchListener() {
             private boolean longPressing = false;
-            private android.os.Handler longPressHandler = new android.os.Handler(Looper.getMainLooper());
-            @Override public boolean onTouch(View v, android.view.MotionEvent event) {
+            private final Handler longPressHandler = new Handler(Looper.getMainLooper());
+            private final int touchSlop = ViewConfiguration.get(PlayerActivity.this).getScaledTouchSlop();
+            private int gesture = GESTURE_NONE;
+            private float downX, downY;
+            private long seekStartPos = 0, seekTargetPos = 0;
+            private float brightnessStartFrac = 1f;
+            private int brightnessOrigPref = 100;
+            private int volumeStart = 0, volumeMax = 1;
+
+            @Override public boolean onTouch(View v, MotionEvent event) {
                 if (isLocked) {
-                    if (event.getAction() == android.view.MotionEvent.ACTION_DOWN) {
+                    if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
                         showCtrl(true);
                     }
                     return true;
                 }
-                switch (event.getAction()) {
-                    case android.view.MotionEvent.ACTION_DOWN:
+                final int viewW = Math.max(1, v.getWidth());
+                final int viewH = Math.max(1, v.getHeight());
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downX = event.getX();
+                        downY = event.getY();
+                        gesture = GESTURE_NONE;
                         longPressing = false;
+                        longPressHandler.removeCallbacksAndMessages(null);
                         longPressHandler.postDelayed(() -> {
+                            if (isLocked || gesture != GESTURE_NONE) return;
                             longPressing = true;
                             if (player != null) {
                                 speedBeforeLongPress = player.getPlaybackParameters().speed;
@@ -233,8 +284,85 @@ public class PlayerActivity extends AppCompatActivity {
                             }
                         }, 500);
                         return true;
-                    case android.view.MotionEvent.ACTION_UP:
-                    case android.view.MotionEvent.ACTION_CANCEL:
+                    case MotionEvent.ACTION_MOVE: {
+                        if (longPressing) return true;
+                        float dx = event.getX() - downX;
+                        float dy = event.getY() - downY;
+                        boolean startedNow = false;
+                        if (gesture == GESTURE_NONE) {
+                            if (Math.abs(dx) < touchSlop && Math.abs(dy) < touchSlop) {
+                                return true;
+                            }
+                            // 开始滑动：取消长按倍速
+                            longPressHandler.removeCallbacksAndMessages(null);
+                            if (Math.abs(dx) > Math.abs(dy)) {
+                                long dur = player != null ? player.getDuration() : 0;
+                                if (dur <= 0) return true;
+                                gesture = GESTURE_SEEK;
+                                seekStartPos = pendingSeekMs >= 0 ? pendingSeekMs
+                                        : (player != null ? Math.max(0, player.getCurrentPosition()) : 0);
+                                seekStartPos = Math.max(0, Math.min(seekStartPos, dur));
+                                seekTargetPos = seekStartPos;
+                                if (seekCommitR != null) {
+                                    handler.removeCallbacks(seekCommitR);
+                                    seekCommitR = null;
+                                }
+                                if (pendingSeekMs < 0) pendingSeekMs = seekTargetPos;
+                                startedNow = true;
+                            } else if (downX < viewW / 2f) {
+                                // 左半屏上下滑：亮度
+                                gesture = GESTURE_BRIGHTNESS;
+                                SharedPreferences sp = getSharedPreferences("fntv_prefs", MODE_PRIVATE);
+                                brightnessOrigPref = sp.getInt("video_brightness", 100);
+                                brightnessStartFrac = currentBrightnessFraction();
+                                startedNow = true;
+                            } else {
+                                // 右半屏上下滑：音量
+                                if (audioManager == null) return true;
+                                gesture = GESTURE_VOLUME;
+                                volumeMax = Math.max(1, audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+                                volumeStart = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+                                startedNow = true;
+                            }
+                        }
+                        if (startedNow) prepareGestureUi();
+                        if (gesture == GESTURE_SEEK) {
+                            long dur = player != null ? player.getDuration() : 0;
+                            if (dur <= 0) return true;
+                            long seekRange = Math.min(Math.max(dur, 30000L), 180000L);
+                            long delta = Math.round(dx / (float) viewW * seekRange);
+                            long target = Math.max(0, Math.min(dur, seekStartPos + delta));
+                            seekTargetPos = target;
+                            pendingSeekMs = target;
+                            if (seekBar != null) seekBar.setProgress((int) target);
+                            if (tvTime != null) {
+                                tvTime.setText(FormatUtils.fmt(target) + " / " + FormatUtils.fmt(dur));
+                            }
+                            showGestureSeek(target, dur);
+                        } else if (gesture == GESTURE_BRIGHTNESS) {
+                            float frac = brightnessStartFrac - dy / viewH;
+                            frac = Math.max(0.01f, Math.min(1f, frac));
+                            setWindowBrightnessFraction(frac);
+                            showGesturePill(R.drawable.ic_gesture_brightness,
+                                    Math.round(frac * 100));
+                        } else if (gesture == GESTURE_VOLUME) {
+                            if (audioManager == null) return true;
+                            int newVol = Math.round(volumeStart - dy / viewH * volumeMax);
+                            newVol = Math.max(0, Math.min(volumeMax, newVol));
+                            int cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+                            if (cur != newVol) {
+                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newVol, 0);
+                            }
+                            showGesturePill(R.drawable.ic_gesture_volume,
+                                    Math.round(newVol * 100f / volumeMax));
+                        }
+                        return true;
+                    }
+                    case MotionEvent.ACTION_POINTER_DOWN:
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL: {
+                        boolean cancelled = event.getActionMasked() == MotionEvent.ACTION_CANCEL;
                         longPressHandler.removeCallbacksAndMessages(null);
                         if (longPressing) {
                             longPressing = false;
@@ -246,14 +374,58 @@ public class PlayerActivity extends AppCompatActivity {
                                 tvSpeedHint.setVisibility(View.GONE);
                             }
                             return true;
-                        } else {
-                            if (ctrlVis) {
-                                showCtrl(false);
-                            } else {
-                                showCtrl(true);
+                        }
+                        int finishedGesture = gesture;
+                        gesture = GESTURE_NONE;
+                        if (finishedGesture == GESTURE_SEEK) {
+                            long dur = player != null ? player.getDuration() : 0;
+                            if (!cancelled && player != null) {
+                                long target = Math.max(0, Math.min(seekTargetPos, dur > 0 ? dur : seekTargetPos));
+                                player.seekTo(target);
+                                if (danmuManager != null) danmuManager.onSeekTo(target);
+                                if (seekBar != null) seekBar.setProgress((int) target);
+                                if (tvTime != null) {
+                                    tvTime.setText(FormatUtils.fmt(target) + " / " + FormatUtils.fmt(dur));
+                                }
+                                showGestureSeek(target, dur);
+                            } else if (player != null) {
+                                long cur = Math.max(0, player.getCurrentPosition());
+                                if (seekBar != null) seekBar.setProgress((int) cur);
+                                if (tvTime != null) {
+                                    tvTime.setText(FormatUtils.fmt(cur) + " / " + FormatUtils.fmt(dur));
+                                }
                             }
+                            pendingSeekMs = -1;
+                            scheduleGestureOverlayHide(cancelled ? 200 : GESTURE_OVERLAY_HIDE_MS);
+                            return true;
+                        } else if (finishedGesture == GESTURE_BRIGHTNESS) {
+                            if (cancelled) {
+                                applyBrightness(brightnessOrigPref);
+                            } else {
+                                int saved = Math.round(currentBrightnessFraction() * 100f);
+                                if (saved >= 100) saved = 101; // 100 保留为跟随系统默认亮度
+                                if (saved < 0) saved = 0;
+                                getSharedPreferences("fntv_prefs", MODE_PRIVATE)
+                                        .edit().putInt("video_brightness", saved).apply();
+                                applyBrightness(saved);
+                            }
+                            scheduleGestureOverlayHide(cancelled ? 200 : GESTURE_OVERLAY_HIDE_MS);
+                            return true;
+                        } else if (finishedGesture == GESTURE_VOLUME) {
+                            if (cancelled && audioManager != null) {
+                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, volumeStart, 0);
+                            }
+                            scheduleGestureOverlayHide(cancelled ? 200 : GESTURE_OVERLAY_HIDE_MS);
+                            return true;
+                        }
+                        if (cancelled) return true;
+                        if (ctrlVis) {
+                            showCtrl(false);
+                        } else {
+                            showCtrl(true);
                         }
                         return true;
+                    }
                 }
                 return false;
             }
@@ -457,6 +629,10 @@ public class PlayerActivity extends AppCompatActivity {
         if (btnSubtitleTrack != null) {
             btnSubtitleTrack.setOnClickListener(v -> cloudStreamManager.showSubtitleTrackDialog(PlayerActivity.this));
         }
+        btnSubtitleStyle = findViewById(R.id.btnSubtitleStyle);
+        if (btnSubtitleStyle != null) {
+            btnSubtitleStyle.setOnClickListener(v -> showSubtitleStyleDialog());
+        }
         if (btnHdrToggle != null) {
             btnHdrToggle.setOnClickListener(v -> toggleHdr());
             updateHdrButtonText();
@@ -511,7 +687,20 @@ public class PlayerActivity extends AppCompatActivity {
         tvSeekOverlay.setTextSize(22);
         tvSeekOverlay.setBackgroundColor(0x88000000);
         tvSeekOverlay.setVisibility(View.GONE);
-        ((FrameLayout) findViewById(android.R.id.content)).addView(tvSeekOverlay);
+        FrameLayout contentFrame = (FrameLayout) findViewById(android.R.id.content);
+        contentFrame.addView(tvSeekOverlay);
+
+        // 手势反馈层：亮度/音量胶囊、快进预览卡片 + 底部进度条
+        View gestureRoot = LayoutInflater.from(this).inflate(
+                R.layout.view_gesture_overlay, contentFrame, false);
+        contentFrame.addView(gestureRoot);
+        gestureOverlay = gestureRoot;
+        gesturePill = gestureRoot.findViewById(R.id.gesturePill);
+        gesturePillIcon = gestureRoot.findViewById(R.id.gesturePillIcon);
+        gesturePillBar = gestureRoot.findViewById(R.id.gesturePillBar);
+        gestureSeekGroup = gestureRoot.findViewById(R.id.gestureSeekGroup);
+        gestureSeekTime = gestureRoot.findViewById(R.id.gestureSeekTime);
+        gestureSeekBar = gestureRoot.findViewById(R.id.gestureSeekBar);
 
         // 初始焦点给视频区域，始终由 playerView 持有焦点
         playerView.setFocusable(true);
@@ -1017,18 +1206,224 @@ public class PlayerActivity extends AppCompatActivity {
         btnRatio.setText(RATIO_LABELS[ratioIdx]);
         if (playerView != null) {
             playerView.setResizeMode(RATIO_MODES[ratioIdx]);
-            // 拉伸/缩放时把字幕上移，避免被裁切
-            if (playerView.getSubtitleView() != null) {
-                ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) playerView.getSubtitleView().getLayoutParams();
-                if (lp != null) {
-                    int bottom = RATIO_MODES[ratioIdx] == 0 ? 0 : (int)(55 * getResources().getDisplayMetrics().density);
-                    if (lp.bottomMargin != bottom) {
-                        lp.bottomMargin = bottom;
-                        playerView.getSubtitleView().setLayoutParams(lp);
-                    }
-                }
+            // 拉伸/缩放时把字幕上移，避免被裁切；同时叠加用户设置的位置/大小
+            applySubtitleStyle();
+        }
+    }
+
+    /** 读取并应用用户保存的字幕位置与大小 */
+    private void applySubtitleStyle() {
+        SharedPreferences p = getSharedPreferences("fntv_prefs", MODE_PRIVATE);
+        applySubtitleStyle(clampSubtitlePosition(
+                        p.getInt(Prefs.SUBTITLE_POSITION, 2)),
+                clampSubtitleSize(p.getInt(Prefs.SUBTITLE_SIZE, 100)));
+    }
+
+    private void applySubtitleStyle(int positionPct, int sizePct) {
+        float positionFraction = clampSubtitlePosition(positionPct) / 100f;
+        float sizeScale = clampSubtitleSize(sizePct) / 100f;
+        if (subtitleMerge != null) {
+            subtitleMerge.setStyle(positionFraction, sizeScale);
+        }
+        if (playerView != null && playerView.getSubtitleView() != null) {
+            SubtitleView sv = playerView.getSubtitleView();
+            // 图形字幕（PGS/DVB 等）走原版 SubtitleView，字号与位置同步生效
+            sv.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * sizeScale);
+            ViewGroup.LayoutParams raw = sv.getLayoutParams();
+            if (raw instanceof ViewGroup.MarginLayoutParams) {
+                ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) raw;
+                int height = playerView.getHeight() > 0
+                        ? playerView.getHeight()
+                        : getResources().getDisplayMetrics().heightPixels;
+                int positionPx = Math.round(height * positionFraction);
+                int ratioPad = RATIO_MODES[ratioIdx] == 0 ? 0 : Ui.dp(this, 55);
+                lp.bottomMargin = positionPx + ratioPad;
+                sv.setLayoutParams(lp);
             }
         }
+    }
+
+    private static int clampSubtitlePosition(int value) {
+        return Math.max(0, Math.min(45, value));
+    }
+
+    private static int clampSubtitleSize(int value) {
+        return Math.max(50, Math.min(200, value));
+    }
+
+    /** 播放页字幕设置：位置（距底部百分比）与字号大小，支持遥控器方向键调整 */
+    private void showSubtitleStyleDialog() {
+        SharedPreferences p = getSharedPreferences("fntv_prefs", MODE_PRIVATE);
+        final int origPos = clampSubtitlePosition(p.getInt(Prefs.SUBTITLE_POSITION, 2));
+        final int origSize = clampSubtitleSize(p.getInt(Prefs.SUBTITLE_SIZE, 100));
+
+        final android.app.Dialog dialog = new android.app.Dialog(this,
+                android.R.style.Theme_DeviceDefault_Dialog_NoActionBar);
+        dialog.setContentView(R.layout.dialog_subtitle_style);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0));
+            int dialogW = Math.min(getResources().getDisplayMetrics().widthPixels - Ui.dp(this, 80),
+                    Ui.dp(this, 480));
+            window.setLayout(Math.max(Ui.dp(this, 280), dialogW),
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+
+        ViewGroup posBox = dialog.findViewById(R.id.sub_pos);
+        ViewGroup sizeBox = dialog.findViewById(R.id.sub_size);
+        final TextView posLabel = posBox != null ? posBox.findViewById(R.id.dm_label) : null;
+        final TextView sizeLabel = sizeBox != null ? sizeBox.findViewById(R.id.dm_label) : null;
+        final SeekBar posSb = posBox != null ? posBox.findViewById(R.id.dm_seekbar) : null;
+        final SeekBar sizeSb = sizeBox != null ? sizeBox.findViewById(R.id.dm_seekbar) : null;
+        final FrameLayout previewBox = dialog.findViewById(R.id.sub_preview_box);
+        final TextView previewText = dialog.findViewById(R.id.sub_preview_text);
+
+        final boolean[] ready = {false};
+        if (posLabel != null) posLabel.setText("字幕位置  距底部 " + origPos + "%");
+        if (sizeLabel != null) sizeLabel.setText("字幕大小  " + origSize + "%");
+        if (posSb != null) {
+            posSb.setMax(45);
+            posSb.setProgress(origPos);
+            posSb.setKeyProgressIncrement(1);
+            posSb.setBackgroundResource(R.drawable.seekbar_bg_focus);
+        }
+        if (sizeSb != null) {
+            sizeSb.setMax(150);
+            sizeSb.setProgress(origSize - 50);
+            sizeSb.setKeyProgressIncrement(5);
+            sizeSb.setBackgroundResource(R.drawable.seekbar_bg_focus);
+        }
+
+        // 弹窗内实时预览：位置按预览框高度比例移动，大小按百分比缩放
+        final Runnable updatePreview = () -> {
+            if (previewBox == null || previewText == null) return;
+            int pos = posSb != null ? clampSubtitlePosition(posSb.getProgress()) : origPos;
+            int size = sizeSb != null ? clampSubtitleSize(sizeSb.getProgress() + 50) : origSize;
+            int boxH = previewBox.getHeight();
+            if (boxH <= 0) boxH = Ui.dp(this, 118);
+            ViewGroup.LayoutParams raw = previewText.getLayoutParams();
+            if (raw instanceof FrameLayout.LayoutParams) {
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) raw;
+                int bottom = Math.round(boxH * pos / 100f);
+                if (lp.bottomMargin != bottom) {
+                    lp.bottomMargin = bottom;
+                    previewText.setLayoutParams(lp);
+                }
+            }
+            previewText.setTextSize(13f * (size / 100f));
+        };
+        if (previewBox != null) {
+            previewBox.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updatePreview.run());
+        }
+
+        final Runnable applyFromSliders = () -> {
+            if (!ready[0]) return;
+            int pos = posSb != null ? clampSubtitlePosition(posSb.getProgress()) : origPos;
+            int size = sizeSb != null ? clampSubtitleSize(sizeSb.getProgress() + 50) : origSize;
+            applySubtitleStyle(pos, size);
+            updatePreview.run();
+        };
+
+        if (posSb != null) {
+            posSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar sb, int v, boolean fromUser) {
+                    if (posLabel != null) posLabel.setText("字幕位置  距底部 " + v + "%");
+                    applyFromSliders.run();
+                }
+                @Override public void onStartTrackingTouch(SeekBar sb) { }
+                @Override public void onStopTrackingTouch(SeekBar sb) { }
+            });
+            // 遥控器左右键：每次 1%
+            posSb.setOnKeyListener((v, keyCode, event) -> {
+                if (event.getAction() == KeyEvent.ACTION_DOWN
+                        && (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+                    int step = keyCode == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1;
+                    int next = Math.max(0, Math.min(posSb.getMax(), posSb.getProgress() + step));
+                    if (next != posSb.getProgress()) posSb.setProgress(next);
+                    return true;
+                }
+                return false;
+            });
+        }
+        if (sizeSb != null) {
+            sizeSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar sb, int v, boolean fromUser) {
+                    int real = v + 50;
+                    if (sizeLabel != null) sizeLabel.setText("字幕大小  " + real + "%");
+                    applyFromSliders.run();
+                }
+                @Override public void onStartTrackingTouch(SeekBar sb) { }
+                @Override public void onStopTrackingTouch(SeekBar sb) { }
+            });
+            // 遥控器左右键：每次 5%
+            sizeSb.setOnKeyListener((v, keyCode, event) -> {
+                if (event.getAction() == KeyEvent.ACTION_DOWN
+                        && (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+                    int step = keyCode == KeyEvent.KEYCODE_DPAD_LEFT ? -5 : 5;
+                    int next = Math.max(0, Math.min(sizeSb.getMax(), sizeSb.getProgress() + step));
+                    if (next != sizeSb.getProgress()) sizeSb.setProgress(next);
+                    return true;
+                }
+                return false;
+            });
+        }
+        ready[0] = true;
+
+        final Button reset = dialog.findViewById(R.id.sub_reset);
+        final Button cancel = dialog.findViewById(R.id.sub_cancel);
+        final Button ok = dialog.findViewById(R.id.sub_ok);
+        PlayerDialog.styleButton(reset, false);
+        PlayerDialog.styleButton(cancel, false);
+        PlayerDialog.styleButton(ok, true);
+
+        if (reset != null) reset.setOnClickListener(v -> {
+            if (posSb != null) posSb.setProgress(2);
+            if (sizeSb != null) sizeSb.setProgress(50);
+            applySubtitleStyle(2, 100);
+            updatePreview.run();
+        });
+        if (cancel != null) cancel.setOnClickListener(v -> dialog.dismiss());
+        final boolean[] committed = {false};
+        if (ok != null) ok.setOnClickListener(v -> {
+            int pos = posSb != null ? clampSubtitlePosition(posSb.getProgress()) : origPos;
+            int size = sizeSb != null ? clampSubtitleSize(sizeSb.getProgress() + 50) : origSize;
+            committed[0] = true;
+            p.edit().putInt(Prefs.SUBTITLE_POSITION, pos)
+                    .putInt(Prefs.SUBTITLE_SIZE, size).apply();
+            applySubtitleStyle(pos, size);
+            dialog.dismiss();
+        });
+
+        dialog.setOnDismissListener(d -> {
+            if (!committed[0]) {
+                // 取消/返回：恢复打开弹窗前的设置
+                applySubtitleStyle(origPos, origSize);
+            }
+            if (!isFinishing() && !isDestroyed() && btnSubtitleStyle != null) {
+                showCtrl(true);
+                btnSubtitleStyle.postDelayed(btnSubtitleStyle::requestFocus, 50);
+            }
+        });
+
+        // 遥控器焦点：位置滑条 ↔ 大小滑条 ↔ 底部按钮
+        if (posSb != null) {
+            posSb.setNextFocusUpId(posSb.getId());
+            if (sizeSb != null) posSb.setNextFocusDownId(sizeSb.getId());
+        }
+        if (sizeSb != null) {
+            if (posSb != null) sizeSb.setNextFocusUpId(posSb.getId());
+            sizeSb.setNextFocusDownId(R.id.sub_ok);
+        }
+        View[] buttons = {reset, cancel, ok};
+        for (View b : buttons) {
+            if (b != null && sizeSb != null) b.setNextFocusUpId(sizeSb.getId());
+        }
+
+        dialog.show();
+        if (previewBox != null) previewBox.post(updatePreview);
+        if (posSb != null) posSb.post(posSb::requestFocus);
+        else if (sizeSb != null) sizeSb.post(sizeSb::requestFocus);
+        else if (ok != null) ok.post(ok::requestFocus);
     }
 
     private void checkHdr() {
@@ -1259,6 +1654,28 @@ public class PlayerActivity extends AppCompatActivity {
         getWindow().setAttributes(lp);
     }
 
+    /** 当前实际画面亮度（0.01~1）；窗口跟随系统时读取系统亮度作为手势起点 */
+    private float currentBrightnessFraction() {
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        if (lp.screenBrightness >= 0f) {
+            return Math.max(0.01f, Math.min(1f, lp.screenBrightness));
+        }
+        try {
+            int sys = Settings.System.getInt(getContentResolver(),
+                    Settings.System.SCREEN_BRIGHTNESS, 128);
+            return Math.max(0.01f, Math.min(1f, sys / 255f));
+        } catch (Exception e) {
+            return 0.5f;
+        }
+    }
+
+    /** 直接设置窗口亮度比例（手势拖动过程中实时预览，不改动系统设置） */
+    private void setWindowBrightnessFraction(float fraction) {
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        lp.screenBrightness = Math.max(0.01f, Math.min(1f, fraction));
+        getWindow().setAttributes(lp);
+    }
+
     private void toggleInfo() {
         infoVis = !infoVis;
         infoPanel.setVisibility(infoVis ? View.VISIBLE : View.GONE);
@@ -1269,33 +1686,33 @@ public class PlayerActivity extends AppCompatActivity {
             // 信息面板内焦点全方向循环（防止方向键逃出面板）
             View btnAudioTrack = findViewById(R.id.btnAudioTrack);
             View btnSubtitleTrack = findViewById(R.id.btnSubtitleTrack);
+            View btnStyle = findViewById(R.id.btnSubtitleStyle);
             View btnHdr = findViewById(R.id.btnHdrToggle);
-            if (btnAudioTrack != null) {
-                btnAudioTrack.setNextFocusUpId(btnCloseInfo.getId());
-                btnAudioTrack.setNextFocusLeftId(btnCloseInfo.getId());
-                btnAudioTrack.setNextFocusRightId(btnSubtitleTrack != null ? btnSubtitleTrack.getId() : (btnHdr != null ? btnHdr.getId() : btnCloseInfo.getId()));
+            View[] chips = {btnAudioTrack, btnSubtitleTrack, btnStyle, btnHdr};
+            int firstChipId = btnCloseInfo.getId();
+            int lastChipId = btnCloseInfo.getId();
+            for (int i = 0; i < chips.length; i++) {
+                View chip = chips[i];
+                if (chip == null) continue;
+                int leftId = btnCloseInfo.getId();
+                for (int j = i - 1; j >= 0; j--) {
+                    if (chips[j] != null) { leftId = chips[j].getId(); break; }
+                }
+                int rightId = btnCloseInfo.getId();
+                for (int j = i + 1; j < chips.length; j++) {
+                    if (chips[j] != null) { rightId = chips[j].getId(); break; }
+                }
+                chip.setNextFocusUpId(btnCloseInfo.getId());
+                chip.setNextFocusDownId(btnCloseInfo.getId());
+                chip.setNextFocusLeftId(leftId);
+                chip.setNextFocusRightId(rightId);
+                if (firstChipId == btnCloseInfo.getId()) firstChipId = chip.getId();
+                lastChipId = chip.getId();
             }
-            if (btnSubtitleTrack != null) {
-                btnSubtitleTrack.setNextFocusUpId(btnCloseInfo.getId());
-                btnSubtitleTrack.setNextFocusLeftId(btnAudioTrack != null ? btnAudioTrack.getId() : btnCloseInfo.getId());
-                btnSubtitleTrack.setNextFocusRightId(btnHdr != null ? btnHdr.getId() : btnCloseInfo.getId());
-            }
-            if (btnHdr != null) {
-                btnHdr.setNextFocusUpId(btnCloseInfo.getId());
-                btnHdr.setNextFocusLeftId(btnSubtitleTrack != null ? btnSubtitleTrack.getId() : (btnAudioTrack != null ? btnAudioTrack.getId() : btnCloseInfo.getId()));
-                btnHdr.setNextFocusRightId(btnCloseInfo.getId());
-                btnHdr.setNextFocusDownId(btnCloseInfo.getId());
-            }
-            int closeDown = btnAudioTrack != null ? btnAudioTrack.getId()
-                    : (btnSubtitleTrack != null ? btnSubtitleTrack.getId()
-                    : (btnHdr != null ? btnHdr.getId() : btnCloseInfo.getId()));
-            btnCloseInfo.setNextFocusDownId(closeDown);
-            btnCloseInfo.setNextFocusLeftId(btnHdr != null ? btnHdr.getId()
-                    : (btnSubtitleTrack != null ? btnSubtitleTrack.getId()
-                    : (btnAudioTrack != null ? btnAudioTrack.getId() : btnCloseInfo.getId())));
-            btnCloseInfo.setNextFocusRightId(btnAudioTrack != null ? btnAudioTrack.getId()
-                    : (btnSubtitleTrack != null ? btnSubtitleTrack.getId()
-                    : (btnHdr != null ? btnHdr.getId() : btnCloseInfo.getId())));
+            btnCloseInfo.setNextFocusUpId(firstChipId);
+            btnCloseInfo.setNextFocusDownId(firstChipId);
+            btnCloseInfo.setNextFocusLeftId(lastChipId);
+            btnCloseInfo.setNextFocusRightId(firstChipId);
             updateInfo();
             handler.removeCallbacks(infoRefreshR);
             handler.postDelayed(infoRefreshR, 1000);
@@ -1356,6 +1773,7 @@ public class PlayerActivity extends AppCompatActivity {
                 || btnCloudMode.hasFocus() || btnBrightness.hasFocus() || btnSkip.hasFocus()
                 || btnInfo.hasFocus() || btnBack.hasFocus()
                 || (btnHdrToggle != null && btnHdrToggle.hasFocus())
+                || (btnSubtitleStyle != null && btnSubtitleStyle.hasFocus())
                 || (btnQuality != null && btnQuality.hasFocus())) {
             resetHideTimer();
             return;
@@ -1386,6 +1804,7 @@ public class PlayerActivity extends AppCompatActivity {
         View btnSubtitleTrack = findViewById(R.id.btnSubtitleTrack);
         if (btnAudioTrack != null) btnAudioTrack.setOnFocusChangeListener(l);
         if (btnSubtitleTrack != null) btnSubtitleTrack.setOnFocusChangeListener(l);
+        if (btnSubtitleStyle != null) btnSubtitleStyle.setOnFocusChangeListener(l);
         if (btnHdrToggle != null) btnHdrToggle.setOnFocusChangeListener(l);
         btnCloseInfo.setOnFocusChangeListener(l);
         infoPanel.setOnFocusChangeListener(l);
@@ -1724,6 +2143,109 @@ public class PlayerActivity extends AppCompatActivity {
     private TextView tvSeekOverlay;
     private final Runnable hideSeekOverlayR = () -> { if (tvSeekOverlay != null) tvSeekOverlay.setVisibility(View.GONE); };
 
+
+    private final Runnable hideGestureOverlayR = new Runnable() {
+        @Override public void run() {
+            if (gestureOverlay == null) return;
+            final int gen = ++gestureHideGeneration;
+            gestureOverlay.animate().cancel();
+            gestureOverlay.animate().alpha(0f).setDuration(180).withEndAction(() -> {
+                if (gen != gestureHideGeneration) return;
+                if (gestureOverlay != null) {
+                    gestureOverlay.setVisibility(View.GONE);
+                    gestureOverlay.setAlpha(1f);
+                }
+                if (gesturePill != null) gesturePill.setVisibility(View.GONE);
+                if (gestureSeekGroup != null) gestureSeekGroup.setVisibility(View.GONE);
+                if (gestureSeekBar != null) gestureSeekBar.setVisibility(View.GONE);
+                gestureUiMode = GESTURE_UI_NONE;
+            }).start();
+        }
+    };
+
+    private void cancelGestureOverlayHide() {
+        handler.removeCallbacks(hideGestureOverlayR);
+        gestureHideGeneration++;
+    }
+
+    private void scheduleGestureOverlayHide(long delayMs) {
+        handler.removeCallbacks(hideGestureOverlayR);
+        handler.postDelayed(hideGestureOverlayR, delayMs);
+    }
+
+    /** 手势开始：收起控制栏和旧的进度提示 */
+    private void prepareGestureUi() {
+        showCtrl(false);
+        handler.removeCallbacks(hideSeekOverlayR);
+        if (tvSeekOverlay != null) tvSeekOverlay.setVisibility(View.GONE);
+        cancelGestureOverlayHide();
+        if (gestureOverlay == null) return;
+        gestureOverlay.animate().cancel();
+        gestureOverlay.setVisibility(View.VISIBLE);
+        gestureOverlay.setAlpha(1f);
+        gestureUiMode = GESTURE_UI_NONE;
+        if (gesturePill != null) {
+            gesturePill.animate().cancel();
+            gesturePill.setVisibility(View.GONE);
+        }
+        if (gestureSeekGroup != null) {
+            gestureSeekGroup.animate().cancel();
+            gestureSeekGroup.setVisibility(View.GONE);
+        }
+        if (gestureSeekBar != null) gestureSeekBar.setVisibility(View.GONE);
+    }
+
+    /** 亮度/音量：居中胶囊 + 图标 + 粉色进度条 */
+    private void showGesturePill(int iconRes, int percent) {
+        if (gestureOverlay == null || gesturePill == null) return;
+        cancelGestureOverlayHide();
+        gestureOverlay.animate().cancel();
+        gestureOverlay.setVisibility(View.VISIBLE);
+        gestureOverlay.setAlpha(1f);
+        if (gestureSeekGroup != null) gestureSeekGroup.setVisibility(View.GONE);
+        if (gestureSeekBar != null) gestureSeekBar.setVisibility(View.GONE);
+        if (gestureUiMode != GESTURE_UI_PILL) {
+            gestureUiMode = GESTURE_UI_PILL;
+            gesturePill.animate().cancel();
+            gesturePill.setVisibility(View.VISIBLE);
+            gesturePill.setAlpha(0f);
+            gesturePill.setScaleX(0.92f);
+            gesturePill.setScaleY(0.92f);
+            gesturePill.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(140).start();
+        }
+        if (gesturePillIcon != null) gesturePillIcon.setImageResource(iconRes);
+        if (gesturePillBar != null) gesturePillBar.setProgress(Math.max(0, Math.min(100, percent)));
+    }
+
+    /** 快进/快退：目标时间 + 底部蓝色进度条 */
+    private void showGestureSeek(long target, long dur) {
+        if (gestureOverlay == null || gestureSeekGroup == null) return;
+        cancelGestureOverlayHide();
+        gestureOverlay.animate().cancel();
+        gestureOverlay.setVisibility(View.VISIBLE);
+        gestureOverlay.setAlpha(1f);
+        if (gesturePill != null) {
+            gesturePill.animate().cancel();
+            gesturePill.setVisibility(View.GONE);
+        }
+        if (gestureUiMode != GESTURE_UI_SEEK) {
+            gestureUiMode = GESTURE_UI_SEEK;
+            gestureSeekGroup.animate().cancel();
+            gestureSeekGroup.setVisibility(View.VISIBLE);
+            gestureSeekGroup.setAlpha(0f);
+            gestureSeekGroup.setScaleX(0.94f);
+            gestureSeekGroup.setScaleY(0.94f);
+            gestureSeekGroup.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(140).start();
+            if (gestureSeekBar != null) gestureSeekBar.setVisibility(View.VISIBLE);
+        }
+        if (gestureSeekTime != null) {
+            gestureSeekTime.setText(FormatUtils.fmt(target) + "/" + FormatUtils.fmt(dur));
+        }
+        if (gestureSeekBar != null) {
+            int prog = dur > 0 ? (int) Math.round((double) target / dur * 1000) : 0;
+            gestureSeekBar.setProgress(Math.max(0, Math.min(1000, prog)));
+        }
+    }
 
     /** 控制栏隐藏时显示进度时间浮层 */
     private void showSeekOverlay() {

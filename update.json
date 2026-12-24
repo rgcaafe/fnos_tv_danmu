@@ -1,7 +1,7 @@
 {
-    "versionCode": 24,
-    "versionName": "1.2.4",
-    "apkUrl": "https://gitee.com/coffee710/fntv/releases/download/v1.2.4/FNTV_release_v1.2.4_20261122_1845.apk",
-    "changelog": "1. 全新风格界面，支持明暗主题切换。\n2. 页面重构，导航更清晰。\n3. 优化弹幕性能。\n4. 注意：安卓 4.4 未实测，请谨慎升级。",
+    "versionCode": 25,
+    "versionName": "1.2.5",
+    "apkUrl": "https://gitee.com/coffee710/fntv/releases/download/v1.2.5/FNTV_release_v1.2.5_20261224_2033.apk",
+    "changelog": "1. PR #12：外挂 SRT、ASS 字幕支持 \n2. PR #13：播放信息加载后刷新播放器标题 \n3. PR #14：切集保留画质、代理画质继承、STRM 空链接回退 \n4. PR #15：设置页退出登录行可用遥控器焦点到达 \n5. 新增字幕位置和大小调整功能 \n6. 新增滑动手势操作(亮度、音量、进度）",
     "forceUpdate": false
   }

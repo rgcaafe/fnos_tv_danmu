@@ -577,6 +577,25 @@
                 android:nextFocusDown="@+id/btnHdrToggle" />
 
             <Button
+                android:id="@+id/btnSubtitleStyle"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:layout_marginRight="8dp"
+                android:background="@drawable/bg_player_dialog_chip"
+                android:focusable="true"
+                android:gravity="center"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:paddingLeft="16dp"
+                android:paddingRight="16dp"
+                android:text="字幕设置"
+                android:textColor="#FFFFFFFF"
+                android:textSize="12sp"
+                android:nextFocusLeft="@+id/btnSubtitleTrack"
+                android:nextFocusRight="@+id/btnHdrToggle"
+                android:nextFocusDown="@+id/btnCloseInfo" />
+
+            <Button
                 android:id="@+id/btnHdrToggle"
                 android:layout_width="wrap_content"
                 android:layout_height="36dp"
@@ -590,6 +609,7 @@
                 android:text="HDR"
                 android:textColor="#FFFFFFFF"
                 android:textSize="12sp"
+                android:nextFocusLeft="@+id/btnSubtitleStyle"
                 android:nextFocusDown="@+id/btnCloseInfo" />
         </LinearLayout>
 

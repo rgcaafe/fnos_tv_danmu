@@ -19,6 +19,7 @@ import java.util.List;
 public class SubtitleMergeOverlay {
 
     private static final long MATCH_WINDOW_MS = 80;
+    private static final float BASE_TEXT_SIZE_SP = 22f;
     private final TextView overlay;
     private final FrameLayout parent;
     private List<CharSequence> prevTexts = new ArrayList<>();
@@ -26,6 +27,10 @@ public class SubtitleMergeOverlay {
     private boolean hasMerged = false;
     private boolean enabled = true;
     private View subtitleView; // ExoPlayer 原版字幕视图
+    private float positionFraction = 0.02f; // 距底部高度占屏幕高度的比例
+    private float sizeScale = 1f;           // 字幕字号缩放
+    private float appliedSizeScale = -1f;
+    private int appliedMaxWidth = -1;
 
     public SubtitleMergeOverlay(FrameLayout parent) {
         this.parent = parent;
@@ -34,17 +39,19 @@ public class SubtitleMergeOverlay {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        lp.bottomMargin = (int) (20 * parent.getResources().getDisplayMetrics().density);
         overlay.setLayoutParams(lp);
         overlay.setTextColor(Color.WHITE);
-        overlay.setTextSize(22);
+        overlay.setTextSize(BASE_TEXT_SIZE_SP);
         overlay.setShadowLayer(3, 0, 2, Color.BLACK);
         overlay.setGravity(Gravity.CENTER);
         overlay.setVisibility(View.GONE);
         overlay.setLineSpacing(6, 1);
-        overlay.setPadding((int)(16 * parent.getResources().getDisplayMetrics().density), 0,
-                (int)(16 * parent.getResources().getDisplayMetrics().density), 0);
+        int pad = (int) (16 * parent.getResources().getDisplayMetrics().density);
+        overlay.setPadding(pad, 0, pad, 0);
         parent.addView(overlay, 1); // 插入在 PlayerView 之后、UI 控件之前
+        // 横竖屏/窗口尺寸变化后重新计算底部偏移
+        parent.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> applyStyle());
+        applyStyle();
     }
 
     public void setEnabled(boolean enabled) { this.enabled = enabled; }
@@ -52,6 +59,44 @@ public class SubtitleMergeOverlay {
     /** 设置 ExoPlayer 原版字幕视图，图形字幕退回原版渲染 */
     public void setSubtitleView(View v) { this.subtitleView = v; }
     public View getSubtitleView() { return subtitleView; }
+
+    /**
+     * 设置字幕位置与大小。
+     * @param positionFraction 字幕底部距屏幕底部的比例（0~0.45）
+     * @param sizeScale 字号缩放（0.5~2.0，1.0 为默认）
+     */
+    public void setStyle(float positionFraction, float sizeScale) {
+        this.positionFraction = Math.max(0f, Math.min(0.45f, positionFraction));
+        this.sizeScale = Math.max(0.5f, Math.min(2.0f, sizeScale));
+        applyStyle();
+    }
+
+    private void applyStyle() {
+        if (appliedSizeScale != sizeScale) {
+            overlay.setTextSize(BASE_TEXT_SIZE_SP * sizeScale);
+            appliedSizeScale = sizeScale;
+        }
+        ViewGroup.LayoutParams raw = overlay.getLayoutParams();
+        if (!(raw instanceof FrameLayout.LayoutParams)) return;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) raw;
+        int height = parent.getHeight() > 0
+                ? parent.getHeight()
+                : parent.getResources().getDisplayMetrics().heightPixels;
+        int width = parent.getWidth() > 0
+                ? parent.getWidth()
+                : parent.getResources().getDisplayMetrics().widthPixels;
+        int bottomMargin = Math.round(height * positionFraction);
+        if (lp.bottomMargin != bottomMargin || lp.gravity != (Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL)) {
+            lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+            lp.bottomMargin = bottomMargin;
+            overlay.setLayoutParams(lp);
+        }
+        int maxWidth = width - (int) (48 * parent.getResources().getDisplayMetrics().density);
+        if (maxWidth > 0 && appliedMaxWidth != maxWidth) {
+            overlay.setMaxWidth(maxWidth);
+            appliedMaxWidth = maxWidth;
+        }
+    }
 
     /** 是否有图形字幕（PGS/DVB 等，text=null） */
     public boolean hasBitmapCue(List<Cue> cues) {

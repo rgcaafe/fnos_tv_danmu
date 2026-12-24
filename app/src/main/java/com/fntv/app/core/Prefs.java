@@ -27,6 +27,10 @@ public final class Prefs {
     public static final String TOKEN = "auth_token";
     /** 详情页选集视图：true = 海报，false = 列表 */
     public static final String EPISODE_POSTER_MODE = "episode_poster_mode";
+    /** 字幕距屏幕底部高度百分比（0-45），默认 2 */
+    public static final String SUBTITLE_POSITION = "subtitle_position";
+    /** 字幕大小百分比（50-200），默认 100 */
+    public static final String SUBTITLE_SIZE = "subtitle_size";
 
     private Prefs() {
     }
