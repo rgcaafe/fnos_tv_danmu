@@ -54,6 +54,8 @@ public class PlayerActivity extends AppCompatActivity {
     private boolean isLocked = false;
     private DanmuManager danmuManager;
     private QualitySelectHelper qualityHelper;
+    private retrofit2.Call<ApiResponse<PlayInfoResponse>> playInfoCall;
+    private boolean playInfoFailed;
     private SubtitleMergeOverlay subtitleMerge;
 
     private Handler handler = new Handler(Looper.getMainLooper());
@@ -265,6 +267,10 @@ public class PlayerActivity extends AppCompatActivity {
             @Override public FnApiManager getApiManager() { return apiManager; }
             @Override public Context getContext() { return PlayerActivity.this; }
             @Override public void onSwitchEpisode(String guid, String title) {
+                stopSave();
+                if (player != null) {
+                    player.stop();
+                }
                 introSkipped = false;
                 outroSkipped = false;
                 itemGuid = guid;
@@ -285,52 +291,23 @@ public class PlayerActivity extends AppCompatActivity {
         btnSpeed.setOnClickListener(v -> cycleSpeed());
         btnRatio.setOnClickListener(v -> cycleRatio());
         btnInfo.setOnClickListener(v -> toggleInfo());
-        qualityHelper = new QualitySelectHelper(this, apiManager, getSharedPreferences("fntv_prefs", MODE_PRIVATE),
+        qualityHelper = new QualitySelectHelper(this, apiManager,
                 new QualitySelectHelper.QualityCallback() {
-                    @Override public void onQualityChanged(int level) {
-                        customQualityRes = "";
-                        customQualityBitrate = 0;
-                        customPlayLink = "";
-                        if (cloudStreamManager != null) {
-                            getSharedPreferences("fntv_prefs", MODE_PRIVATE)
-                                    .edit().putInt("stream_quality_level", level).apply();
-                            cloudStreamManager.reloadPlayback();
-                        }
+                    @Override public void onOriginalSelected() {
+                        getSharedPreferences("fntv_prefs", MODE_PRIVATE)
+                                .edit().putInt("stream_quality_level", 0).apply();
+                        cloudStreamManager.reloadPlayback();
                     }
                     @Override public void onPlayLinkChanged(String playLink, String res, int bps) {
+                        if (player == null) {
+                            return;
+                        }
+                        long positionMs = Math.max(0, player.getCurrentPosition());
                         customQualityRes = res;
                         customQualityBitrate = bps;
                         customPlayLink = playLink;
-                        // 记录切换前的播放位置（秒）
-                        final long seekPosMs = player != null ? Math.max(0, player.getCurrentPosition()) : 0;
-                        String fullUrl = baseUrl + playLink;
-                        Log.d(TAG, "画质切换新链接: " + fullUrl + " res=" + res + " bitrate=" + bps + " seek=" + seekPosMs);
-                        if (player != null) {
-                            savedPlaybackUrl = fullUrl;
-                            savedPlaybackUsesExternalSubtitles = false;
-                            useHls = fullUrl.contains(".m3u8");
-                            com.google.android.exoplayer2.upstream.DataSource.Factory f = () -> new OkHttpExoDataSource(apiManager.getStreamClient());
-                            if (useHls) {
-                                player.setMediaSource(new com.google.android.exoplayer2.source.hls.HlsMediaSource.Factory(f).createMediaSource(MediaItem.fromUri(fullUrl)));
-                            } else {
-                                player.setMediaSource(new com.google.android.exoplayer2.source.ProgressiveMediaSource.Factory(f, new DefaultExtractorsFactory()).createMediaSource(MediaItem.fromUri(fullUrl)));
-                            }
-                            player.prepare();
-                            player.setPlayWhenReady(true);
-                            // 等播放器就绪后 seek 到切换前位置 + 更新信息面板
-                            player.addListener(new Player.Listener() {
-                                @Override public void onPlaybackStateChanged(int s) {
-                                    if (s == Player.STATE_READY) {
-                                        if (seekPosMs > 0) player.seekTo(seekPosMs);
-                                        updateInfo();
-                                        player.removeListener(this);
-                                    }
-                                }
-                                @Override public void onCues(java.util.List<com.google.android.exoplayer2.text.Cue> cues) {
-                                    if (subtitleMerge != null) subtitleMerge.onNewCues(cues);
-                                }
-                            });
-                        }
+                        seekTs = 0;
+                        preparePlayback(getPlaybackConfig(), positionMs);
                     }
                     @Override public String getMediaGuid() { return mediaGuid; }
                     @Override public String getAccount() {
@@ -341,7 +318,7 @@ public class PlayerActivity extends AppCompatActivity {
                     }
                 });
         if (btnQuality != null) {
-            btnQuality.setOnClickListener(v -> qualityHelper.showQualityDialog());
+            btnQuality.setOnClickListener(v -> qualityHelper.showQualityDialog(customQualityRes));
             // 初始检查：如果右上角直链按钮已显示，隐藏画质按钮
             if (btnCloudMode.getVisibility() == View.VISIBLE) {
                 btnQuality.setVisibility(View.GONE);
@@ -407,8 +384,27 @@ public class PlayerActivity extends AppCompatActivity {
                     probeWithMediaExtractor();
                 }
             }
-            @Override public void onStreamDataFailed() { startPlayback(); }
-            @Override public void startPlayback() { PlayerActivity.this.startPlayback(); }
+            @Override public void onStreamDataFailed() { PlayerActivity.this.startPlayback(); }
+            @Override public void startPlayback(StreamResponse stream) {
+                if (cloudStreamManager.usesPreferredDirectQuality()) {
+                    PlayerActivity.this.startPlayback();
+                    return;
+                }
+                qualityHelper.resolvePreferredQuality(stream, seekTs / 1000, (link, option) -> {
+                    if (option != null) {
+                        customQualityRes = option.resolution;
+                        customQualityBitrate = option.bitrate;
+                        customPlayLink = link;
+                    }
+                    PlayerActivity.this.startPlayback();
+                });
+            }
+            @Override public String getPreferredResolution() {
+                return qualityHelper.getPreferredResolution();
+            }
+            @Override public void onResolutionSelected(String resolution) {
+                qualityHelper.setPreferredResolution(resolution);
+            }
             @Override public void onTrackChanged() {
                 final Format oldFmt = player != null ? player.getAudioFormat() : null;
                 final int[] tries = {6};
@@ -428,14 +424,15 @@ public class PlayerActivity extends AppCompatActivity {
             @Override public void reloadPlayback() {
                 mediaGuid = null;
                 seeked = false;
-                seekTs = 0;
-                cloudStreamManager.resetForQualitySwitch();
+                seekTs = player != null ? Math.max(0, player.getCurrentPosition()) : 0;
                 loadPlayInfo();
             }
             @Override public void probeWithMediaExtractor() { PlayerActivity.this.probeWithMediaExtractor(); }
             @Override public void onCloudBtnVisibilityChanged(boolean vis) {
                 // 直链/STRM 按钮显示时，隐藏画质按钮
-                if (vis && btnQuality != null) btnQuality.setVisibility(View.GONE);
+                if (btnQuality != null) {
+                    btnQuality.setVisibility(vis ? View.GONE : View.VISIBLE);
+                }
             }
             @Override public void runOnUiThread(Runnable r) { PlayerActivity.this.runOnUiThread(r); }
         }, btnCloudMode, getSharedPreferences("fntv_prefs", MODE_PRIVATE));
@@ -594,6 +591,9 @@ public class PlayerActivity extends AppCompatActivity {
                     startSave(); updateTime();
                     if (firstReady) { saveProgress(); showCtrl(true); firstReady = false; }
                     updatePlayPauseText();
+                    if (infoPanel.getVisibility() == View.VISIBLE) {
+                        updateInfo();
+                    }
                     if (danmuManager != null) danmuManager.onPlayerReady();
                     // HDR 检测（延时等格式就绪）
                     checkHdr();
@@ -700,12 +700,28 @@ public class PlayerActivity extends AppCompatActivity {
     }
 
     private void loadPlayInfo() {
+        playInfoFailed = false;
         hdrNotified = false;
+        qualityHelper.onMediaChanged();
+        cloudStreamManager.resetForMediaLoad();
+        customQualityRes = "";
+        customQualityBitrate = 0;
+        customPlayLink = "";
+        if (btnQuality != null) {
+            btnQuality.setEnabled(false);
+        }
+        if (playInfoCall != null) {
+            playInfoCall.cancel();
+        }
         Map<String, String> b = new HashMap<>(); b.put("item_guid", itemGuid);
         Log.d(TAG, "play/info 请求: " + new com.google.gson.Gson().toJson(b));
-        apiManager.getApi().getPlayInfo(b).enqueue(new retrofit2.Callback<ApiResponse<PlayInfoResponse>>() {
+        playInfoCall = apiManager.getApi().getPlayInfo(b);
+        playInfoCall.enqueue(new retrofit2.Callback<ApiResponse<PlayInfoResponse>>() {
             @Override public void onResponse(retrofit2.Call<ApiResponse<PlayInfoResponse>> call,
                                              retrofit2.Response<ApiResponse<PlayInfoResponse>> r) {
+                if (call != playInfoCall || isFinishing() || isDestroyed()) {
+                    return;
+                }
                 if (r.isSuccessful() && r.body() != null && r.body().code == 0 && r.body().data != null) {
                     PlayInfoResponse info = r.body().data;
                     mediaGuid = info.mediaGuid; videoGuid = info.videoGuid; audioGuid = info.audioGuid;
@@ -747,13 +763,35 @@ public class PlayerActivity extends AppCompatActivity {
                         return;
                     }
 
+                    if (mediaGuid == null || mediaGuid.isEmpty()) {
+                        showPlayInfoRetry(call);
+                        return;
+                    }
                     updateTitle();
                     // 获取直链信息，获取完后开始播放
-                    cloudStreamManager.fetchDirectLink(itemGuid, mediaGuid);
+                    cloudStreamManager.fetchDirectLink(mediaGuid);
+                } else {
+                    showPlayInfoRetry(call);
                 }
             }
-            @Override public void onFailure(retrofit2.Call<ApiResponse<PlayInfoResponse>> call, Throwable t) {}
+            @Override public void onFailure(retrofit2.Call<ApiResponse<PlayInfoResponse>> call, Throwable t) {
+                showPlayInfoRetry(call);
+            }
         });
+    }
+
+    private void showPlayInfoRetry(retrofit2.Call<ApiResponse<PlayInfoResponse>> call) {
+        if (call != playInfoCall || isFinishing() || isDestroyed()) {
+            return;
+        }
+        playInfoFailed = true;
+        showCtrl(true);
+        com.fntv.app.ui.CardDialog.message(this, "无法加载播放信息", "请重试当前视频。",
+                "重试", () -> {
+                    if (playInfoFailed && call == playInfoCall) {
+                        loadPlayInfo();
+                    }
+                }, "关闭", null);
     }
 
     /** 开始播放（加载到 ExoPlayer） */
@@ -764,18 +802,39 @@ public class PlayerActivity extends AppCompatActivity {
         if (player == null) initPlayer();
         if (player == null) return;
         cloudStreamManager.setPlayer(player);
+        if (btnQuality != null) {
+            btnQuality.setEnabled(true);
+        }
+        preparePlayback(getPlaybackConfig(), 0);
+        Log.d(TAG, "startPlayback: parentGuid=" + parentGuid + " episodeLoaded=" + (episodeManager != null && episodeManager.isLoaded()) + " loadingEp=" + (episodeManager != null && episodeManager.isLoading()));
+        if (parentGuid != null && !parentGuid.isEmpty() && episodeManager != null
+                && !episodeManager.isLoaded() && !episodeManager.isLoading()) {
+            episodeManager.loadList(parentGuid);
+        }
+    }
+
+    private CloudStreamManager.PlaybackConfig getPlaybackConfig() {
+        if (customPlayLink.isEmpty()) {
+            return cloudStreamManager.getPlaybackConfig(baseUrl, mediaGuid);
+        }
+        String url = baseUrl + customPlayLink;
+        return new CloudStreamManager.PlaybackConfig(url, url.contains(".m3u8"), 0);
+    }
+
+    private void preparePlayback(CloudStreamManager.PlaybackConfig cfg, long positionMs) {
         OkHttpExoDataSource.resetLoadedBytes();
-        CloudStreamManager.PlaybackConfig cfg = cloudStreamManager.getPlaybackConfig(baseUrl, mediaGuid);
         OkHttpExoDataSource.setChunkedMode(cfg.chunkedModeSize);
         useHls = cfg.hls;
         savedPlaybackUrl = cfg.url;
-        savedPlaybackUsesExternalSubtitles = true;
+        // 转码链接沿用服务端的字幕处理。原画仍可切换本集的外挂字幕。
+        savedPlaybackUsesExternalSubtitles = customPlayLink.isEmpty();
         player.setMediaSource(buildMediaSource(cfg.url, useHls, savedPlaybackUsesExternalSubtitles));
         Log.d(TAG, useHls ? "播放器: HLS" : "播放器: 渐进式");
-        player.prepare(); player.setPlayWhenReady(true);
-        Log.d(TAG, "startPlayback: parentGuid=" + parentGuid + " episodeLoaded=" + (episodeManager != null && episodeManager.isLoaded()) + " loadingEp=" + (episodeManager != null && episodeManager.isLoading()));
-        if (parentGuid != null && !parentGuid.isEmpty() && episodeManager != null && !episodeManager.isLoaded() && !episodeManager.isLoading())
-            episodeManager.loadList(parentGuid);
+        if (positionMs > 0) {
+            player.seekTo(positionMs);
+        }
+        player.prepare();
+        player.setPlayWhenReady(true);
     }
 
     private com.google.android.exoplayer2.source.MediaSource buildMediaSource(
@@ -863,6 +922,9 @@ public class PlayerActivity extends AppCompatActivity {
                     if (!seeked && seekTs > 0) { player.seekTo(seekTs); seeked = true; }
                     if (firstReady) { showCtrl(true); firstReady = false; }
                     updatePlayPauseText();
+                    if (infoPanel.getVisibility() == View.VISIBLE) {
+                        updateInfo();
+                    }
                 } else if (s == Player.STATE_ENDED) {
                     if (episodeManager != null && episodeManager.hasNext()) episodeManager.playNext();
                 }
@@ -897,6 +959,10 @@ public class PlayerActivity extends AppCompatActivity {
     // ========== 控制 ==========
 
     private void togglePlay() {
+        if (playInfoFailed) {
+            loadPlayInfo();
+            return;
+        }
         if (player == null) return;
         if (player.isPlaying()) {
             player.pause();
@@ -1347,10 +1413,16 @@ public class PlayerActivity extends AppCompatActivity {
                 int outroSec = sp.getInt("skip_" + sid + "_outro", 0);
                 if (outroSec > 0) Log.d(TAG, "片尾检测: cur=" + (cur/1000) + "s dur=" + (dur/1000) + "s 阈值=" + (dur/1000 - outroSec) + "s");
                 if (outroSec > 0 && cur / 1000 > dur / 1000 - outroSec) {
-                outroSkipped = true;
-                danmuManager.showDanmuStatus("检测到片尾");
-                if (episodeManager != null && episodeManager.hasNext())
-                    handler.postDelayed(() -> episodeManager.playNext(), 1000);
+                    outroSkipped = true;
+                    danmuManager.showDanmuStatus("检测到片尾");
+                    if (episodeManager != null && episodeManager.hasNext()) {
+                        final retrofit2.Call<ApiResponse<PlayInfoResponse>> currentPlayInfo = playInfoCall;
+                        handler.postDelayed(() -> {
+                            if (currentPlayInfo == playInfoCall) {
+                                episodeManager.playNext();
+                            }
+                        }, 1000);
+                    }
                 }
             }
         }
@@ -1498,7 +1570,9 @@ public class PlayerActivity extends AppCompatActivity {
     };
 
     private void saveProgress() {
-        if (player == null || player.getPlaybackState() != Player.STATE_READY) return;
+        if (player == null || mediaGuid == null || player.getPlaybackState() != Player.STATE_READY) {
+            return;
+        }
         long p = player.getCurrentPosition(); if (p <= 0) return;
         long ts = p / 1000;
         Map<String, Object> r = new HashMap<>();
@@ -1693,6 +1767,9 @@ public class PlayerActivity extends AppCompatActivity {
     }
     @Override protected void onStop() { super.onStop(); saveProgress(); if (player != null) player.setPlayWhenReady(false); }
     @Override protected void onDestroy() {
+        if (playInfoCall != null) {
+            playInfoCall.cancel();
+        }
         saveProgress();
         super.onDestroy(); handler.removeCallbacksAndMessages(null);
         if (danmuManager != null) { danmuManager.destroy(); }
