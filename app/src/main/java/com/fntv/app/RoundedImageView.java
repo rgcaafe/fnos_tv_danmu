@@ -41,7 +41,10 @@ public class RoundedImageView extends AppCompatImageView {
         radius = px;
     }
 
-    /** 列表海报直接绘制圆角，避免旧电视在软件图层的透明区域露黑。 */
+    /**
+     * 列表海报直接绘制圆角，避开旧电视软件图层的透明区域露黑。
+     * 直绘固定按 CENTER_CROP 居中填空，调用方需保持 scaleType 为 CENTER_CROP。
+     */
     public void usePosterDrawing() {
         drawPoster = true;
         setLayerType(LAYER_TYPE_NONE, null);
@@ -71,11 +74,15 @@ public class RoundedImageView extends AppCompatImageView {
     }
 
     private void drawPoster(Canvas canvas) {
+        if (rect.isEmpty()) return;
         Bitmap bitmap = getDrawable() instanceof BitmapDrawable
                 ? ((BitmapDrawable) getDrawable()).getBitmap() : null;
         if (bitmap != posterBitmap) {
             posterBitmap = bitmap;
-            posterShader = bitmap == null ? null : new BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            posterShader = bitmap == null || bitmap.isRecycled()
+                    || bitmap.getWidth() <= 0 || bitmap.getHeight() <= 0
+                    ? null
+                    : new BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
         }
         if (getBackground() instanceof ColorDrawable) {
             posterPaint.setShader(null);

@@ -42,7 +42,6 @@ public class PosterAdapter extends RecyclerView.Adapter<PosterAdapter.Holder> {
     private final boolean showCaption;
     private final boolean wide;
     private final Listener listener;
-    private static final float CORNER_DP = 8f;
     private final List<PlayListItem> items = new ArrayList<>();
     private boolean showMeta = true;
 
@@ -164,7 +163,7 @@ public class PosterAdapter extends RecyclerView.Adapter<PosterAdapter.Holder> {
         box.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 Math.round(widthPx * (wide ? 9f / 16f : 1.5f))));
-        float cornerPx = Ui.dp(c, CORNER_DP);
+        float cornerPx = Ui.posterCornerPx(c);
         box.setBackground(Ui.round(Ui.color(c, R.color.image_placeholder), cornerPx));
         if (android.os.Build.VERSION.SDK_INT >= 21) {
             box.setClipToOutline(true);

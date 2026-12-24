@@ -140,7 +140,7 @@ public class ContinueAdapter extends RecyclerView.Adapter<ContinueAdapter.Holder
         FrameLayout thumb = new FrameLayout(c);
         thumb.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Math.round(cardWidth * 9f / 16f)));
-        float cornerPx = Ui.dp(c, 8);
+        float cornerPx = Ui.posterCornerPx(c);
         thumb.setBackground(Ui.round(0, cornerPx));
         if (android.os.Build.VERSION.SDK_INT >= 21) {
             thumb.setClipToOutline(true);
@@ -205,7 +205,7 @@ public class ContinueAdapter extends RecyclerView.Adapter<ContinueAdapter.Holder
         GradientDrawable ringBg = new GradientDrawable();
         ringBg.setShape(GradientDrawable.RECTANGLE);
         ringBg.setColor(0);
-        ringBg.setCornerRadius(Ui.dp(c, 4));
+        ringBg.setCornerRadius(cornerPx);
         ringBg.setStroke(Math.max(2, Ui.dp(c, 2f)), Ui.color(c, R.color.accent));
         ring.setBackground(ringBg);
         ring.setVisibility(View.INVISIBLE);

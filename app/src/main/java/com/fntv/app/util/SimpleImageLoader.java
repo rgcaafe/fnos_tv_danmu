@@ -185,7 +185,8 @@ public class SimpleImageLoader {
                 o.inPreferredConfig = Bitmap.Config.ARGB_8888;
                 o.inPurgeable = true;
                 o.inInputShareable = true;
-                return BitmapFactory.decodeByteArray(data, 0, data.length, o);
+                Bitmap bmp = BitmapFactory.decodeByteArray(data, 0, data.length, o);
+                return bmp == null ? null : opaqueToRgb565(bmp);
             } catch (Exception e) {
                 return null;
             }
@@ -210,6 +211,36 @@ public class SimpleImageLoader {
             try { bmp = BitmapFactory.decodeByteArray(data, 0, data.length); } catch (Exception ignored) {}
         }
         return bmp;
+    }
+
+    /**
+     * 绝大多数海报是不透明的：ARGB_8888 解码后若没有任何透明像素，降回 RGB_565（内存减半）。
+     * 只有确实带透明区域的封面才保留 ARGB_8888。
+     */
+    private static Bitmap opaqueToRgb565(Bitmap src) {
+        if (src == null) return null;
+        int w = src.getWidth(), h = src.getHeight();
+        if (w <= 0 || h <= 0) return src;
+        int[] row = new int[w];
+        boolean hasAlpha = false;
+        for (int y = 0; y < h && !hasAlpha; y++) {
+            src.getPixels(row, 0, w, 0, y, w, 1);
+            for (int x = 0; x < w; x++) {
+                if ((row[x] >>> 24) != 0xFF) {
+                    hasAlpha = true;
+                    break;
+                }
+            }
+        }
+        if (hasAlpha) return src;
+        try {
+            Bitmap out = src.copy(Bitmap.Config.RGB_565, false);
+            if (out == null) return src;
+            src.recycle();
+            return out;
+        } catch (Exception e) {
+            return src;
+        }
     }
 
     /**
