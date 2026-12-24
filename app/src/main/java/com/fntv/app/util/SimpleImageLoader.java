@@ -29,7 +29,12 @@ public class SimpleImageLoader {
 
     /** 加载图片（使用 OkHttpClient，自动携带认证头） */
     public static void load(String url, ImageView view, OkHttpClient client) {
-        load(url, view, client, false, false, false, null);
+        load(url, view, client, false, false, false, false, null);
+    }
+
+    /** 保留海报的透明圆角，加载失败时保留普通图片占位。 */
+    public static void loadPoster(String url, ImageView view, OkHttpClient client) {
+        load(url, view, client, true, false, false, false, null);
     }
 
     /**
@@ -37,7 +42,7 @@ public class SimpleImageLoader {
      * 必须用 ARGB_8888 解码，RGB_565 会把透明区域变成黑色。
      */
     public static void loadAlpha(String url, ImageView view, OkHttpClient client, Runnable onLoaded) {
-        load(url, view, client, true, false, false, onLoaded);
+        load(url, view, client, true, true, false, false, onLoaded);
     }
 
     /**
@@ -47,14 +52,14 @@ public class SimpleImageLoader {
      */
     public static void loadAlpha(String url, ImageView view, OkHttpClient client,
                                  boolean nightMode, Runnable onLoaded) {
-        load(url, view, client, true, true, nightMode, onLoaded);
+        load(url, view, client, true, true, true, nightMode, onLoaded);
     }
 
     private static void load(String url, ImageView view, OkHttpClient client,
-                             boolean alpha, boolean adaptLogo, boolean nightMode,
-                             Runnable onLoaded) {
+                             boolean preserveAlpha, boolean hideOnFailure, boolean adaptLogo,
+                             boolean nightMode, Runnable onLoaded) {
         if (url == null || url.isEmpty()) {
-            if (alpha) {
+            if (hideOnFailure) {
                 view.setVisibility(View.GONE);
                 return;
             }
@@ -63,7 +68,11 @@ public class SimpleImageLoader {
             return;
         }
 
-        String key = (alpha ? (adaptLogo ? (nightMode ? "N" : "L") : "A") : "") + "|" + url;
+        String imageType = hideOnFailure ? "A" : (preserveAlpha ? "P" : "");
+        if (adaptLogo) {
+            imageType = nightMode ? "N" : "L";
+        }
+        String key = imageType + "|" + url;
         Bitmap cached = cache.get(key);
         if (cached != null) {
             view.setImageBitmap(cached);
@@ -72,7 +81,7 @@ public class SimpleImageLoader {
         }
 
         // Android 4.4 AsyncTask 默认串行，用线程池实现并行下载
-        new ImageLoadTask(view, client, key, alpha, adaptLogo, nightMode, onLoaded)
+        new ImageLoadTask(view, client, key, preserveAlpha, hideOnFailure, adaptLogo, nightMode, onLoaded)
                 .executeOnExecutor(AsyncTask.THREAD_POOL_EXECUTOR, url);
     }
 
@@ -84,18 +93,20 @@ public class SimpleImageLoader {
         private final ImageView imageView;
         private final OkHttpClient client;
         private final String cacheKey;
-        private final boolean alpha;
+        private final boolean preserveAlpha;
+        private final boolean hideOnFailure;
         private final boolean adaptLogo;
         private final boolean nightMode;
         private final Runnable onLoaded;
 
         ImageLoadTask(ImageView imageView, OkHttpClient client, String cacheKey,
-                      boolean alpha, boolean adaptLogo, boolean nightMode,
-                      Runnable onLoaded) {
+                      boolean preserveAlpha, boolean hideOnFailure, boolean adaptLogo,
+                      boolean nightMode, Runnable onLoaded) {
             this.imageView = imageView;
             this.client = client;
             this.cacheKey = cacheKey;
-            this.alpha = alpha;
+            this.preserveAlpha = preserveAlpha;
+            this.hideOnFailure = hideOnFailure;
             this.adaptLogo = adaptLogo;
             this.nightMode = nightMode;
             this.onLoaded = onLoaded;
@@ -135,7 +146,7 @@ public class SimpleImageLoader {
                 byte[] imageData = baos.toByteArray();
 
                 // 三重解码尝试
-                Bitmap bitmap = tryDecode(imageData, alpha);
+                Bitmap bitmap = tryDecode(imageData, preserveAlpha);
                 if (bitmap != null && adaptLogo) {
                     bitmap = adaptLogoForTheme(bitmap, nightMode);
                 }
@@ -158,7 +169,7 @@ public class SimpleImageLoader {
             if (bitmap != null) {
                 imageView.setImageBitmap(bitmap);
                 if (onLoaded != null) onLoaded.run();
-            } else if (alpha) {
+            } else if (hideOnFailure) {
                 // logo 加载失败就别留一块灰底
                 imageView.setVisibility(View.GONE);
             } else {

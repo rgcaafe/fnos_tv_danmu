@@ -43,9 +43,9 @@ public class PosterAdapter extends RecyclerView.Adapter<PosterAdapter.Holder> {
     private final boolean wide;
     private final Listener listener;
     /** 图片圆角（dp）；比描边框稍大，卡片角上的深色图片像素不会从蓝框外侧露出 */
-    private float imageCornerDp = 4f;
+    private float imageCornerDp = 8f;
     /** 聚焦描边框的圆角（dp） */
-    private float ringCornerDp = 4f;
+    private float ringCornerDp = 8f;
     private final List<PlayListItem> items = new ArrayList<>();
     private boolean showMeta = true;
 
@@ -107,9 +107,10 @@ public class PosterAdapter extends RecyclerView.Adapter<PosterAdapter.Holder> {
 
         String url = Urls.poster(baseUrl, item.poster, 400);
         holder.poster.setImageBitmap(null);
+        holder.poster.setBackgroundColor(Ui.color(context, R.color.image_placeholder));
         if (url != null) {
             holder.placeholder.setVisibility(View.GONE);
-            SimpleImageLoader.load(url, holder.poster, FnApiManager.getInstance().getClient());
+            SimpleImageLoader.loadPoster(url, holder.poster, FnApiManager.getInstance().getClient());
         } else {
             holder.placeholder.setVisibility(View.VISIBLE);
             holder.placeholder.setText(Fmt.initial(item.title));
@@ -178,7 +179,9 @@ public class PosterAdapter extends RecyclerView.Adapter<PosterAdapter.Holder> {
                 Math.round(widthPx * (wide ? 9f / 16f : 1.5f))));
         float cornerPx = Ui.dp(c, imageCornerDp);
         box.setBackground(Ui.round(Ui.color(c, R.color.image_placeholder), cornerPx));
-        if (android.os.Build.VERSION.SDK_INT >= 21) box.setClipToOutline(true);
+        if (android.os.Build.VERSION.SDK_INT >= 21) {
+            box.setClipToOutline(true);
+        }
         root.addView(box);
 
         RoundedImageView poster = new RoundedImageView(c);
