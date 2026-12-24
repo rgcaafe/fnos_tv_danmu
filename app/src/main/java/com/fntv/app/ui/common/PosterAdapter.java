@@ -172,6 +172,7 @@ public class PosterAdapter extends RecyclerView.Adapter<PosterAdapter.Holder> {
         root.addView(box);
 
         RoundedImageView poster = new RoundedImageView(c);
+        poster.usePosterDrawing();
         poster.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         poster.setScaleType(ImageView.ScaleType.CENTER_CROP);

@@ -148,6 +148,7 @@ public class ContinueAdapter extends RecyclerView.Adapter<ContinueAdapter.Holder
         root.addView(thumb);
 
         RoundedImageView poster = new RoundedImageView(c);
+        poster.usePosterDrawing();
         poster.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         poster.setScaleType(ImageView.ScaleType.CENTER_CROP);
