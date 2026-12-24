@@ -42,26 +42,13 @@ public class PosterAdapter extends RecyclerView.Adapter<PosterAdapter.Holder> {
     private final boolean showCaption;
     private final boolean wide;
     private final Listener listener;
-    /** 图片圆角（dp）；比描边框稍大，卡片角上的深色图片像素不会从蓝框外侧露出 */
-    private float imageCornerDp = 8f;
-    /** 聚焦描边框的圆角（dp） */
-    private float ringCornerDp = 8f;
+    private static final float CORNER_DP = 8f;
     private final List<PlayListItem> items = new ArrayList<>();
     private boolean showMeta = true;
 
     /** 是否显示卡片下方的副标题（集数 / 时长）；只留名字时可关掉 */
     public void setShowMeta(boolean showMeta) {
         this.showMeta = showMeta;
-    }
-
-    /** 图片圆角（dp）：比蓝色描边框略大，避免深色海报的角从框外露出 */
-    public void setImageCornerDp(float dp) {
-        this.imageCornerDp = dp;
-    }
-
-    /** 聚焦描边框圆角（dp） */
-    public void setRingCornerDp(float dp) {
-        this.ringCornerDp = dp;
     }
 
     public PosterAdapter(Context context, String baseUrl, int cardWidthPx, Listener listener) {
@@ -177,7 +164,7 @@ public class PosterAdapter extends RecyclerView.Adapter<PosterAdapter.Holder> {
         box.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 Math.round(widthPx * (wide ? 9f / 16f : 1.5f))));
-        float cornerPx = Ui.dp(c, imageCornerDp);
+        float cornerPx = Ui.dp(c, CORNER_DP);
         box.setBackground(Ui.round(Ui.color(c, R.color.image_placeholder), cornerPx));
         if (android.os.Build.VERSION.SDK_INT >= 21) {
             box.setClipToOutline(true);
@@ -214,7 +201,7 @@ public class PosterAdapter extends RecyclerView.Adapter<PosterAdapter.Holder> {
         GradientDrawable ringBg = new GradientDrawable();
         ringBg.setShape(GradientDrawable.RECTANGLE);
         ringBg.setColor(0);
-        ringBg.setCornerRadius(Ui.dp(c, ringCornerDp));
+        ringBg.setCornerRadius(cornerPx);
         ringBg.setStroke(Math.max(2, Ui.dp(c, 2f)), Ui.color(c, R.color.accent));
         ring.setBackground(ringBg);
         ring.setVisibility(View.INVISIBLE);
