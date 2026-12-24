@@ -137,7 +137,7 @@ public class CloudStreamManager {
             url = cloudDirectUrl;
             chunkedMode = isStrmFile ? 0 : 20 * 1024 * 1024;
             Log.d(TAG, "播放模式: 直链 " + url);
-        } else if (cloudDirectMode && qualityCount > 0) {
+        } else if (usesDirectPlayback()) {
             url = baseUrl + "/v/api/v1/media/range/" + mediaGuid + "?direct_link_quality_index=" + qualityIndex;
             Log.d(TAG, "播放模式: 直链 (NAS代理, index=" + qualityIndex + ") " + url);
         } else {
@@ -152,7 +152,9 @@ public class CloudStreamManager {
         return new PlaybackConfig(url, hls, chunkedMode);
     }
 
-    boolean hasDirectQualities() { return qualityCount > 0; }
+    boolean usesDirectPlayback() {
+        return !cloudDirectUrl.isEmpty() || (cloudDirectMode && qualityCount > 0);
+    }
 
     /** 获取当前直链 URL（用于 switchMediaSource 等） */
     public String getCloudDirectUrl() { return cloudDirectUrl; }
@@ -288,25 +290,41 @@ public class CloudStreamManager {
     }
 
     private void updateDirectQualities(List<StreamResponse.DirectLinkQuality> qualities, boolean isStrm) {
-        if (qualities == null || qualities.isEmpty()) return;
+        if (qualities == null || qualities.isEmpty()) {
+            return;
+        }
         qualityCount = qualities.size();
         qualityLabels = new String[qualityCount];
         isStrmFile = isStrm;
-        if (isStrmFile) qualityUrls = new String[qualityCount];
+        int fallbackIndex = isStrmFile ? -1 : 0;
+        if (isStrmFile) {
+            qualityUrls = new String[qualityCount];
+        }
 
         for (int i = 0; i < qualityCount; i++) {
             StreamResponse.DirectLinkQuality quality = qualities.get(i);
             qualityLabels[i] = quality.resolution != null && !quality.resolution.isEmpty()
                     ? quality.resolution : "画质" + i;
             if (isStrmFile) {
-                qualityUrls[i] = quality.url != null ? quality.url.replace("\\u0026", "&") : "";
+                qualityUrls[i] = quality.url != null ? quality.url.trim().replace("\\u0026", "&") : "";
+                if (fallbackIndex < 0 && !qualityUrls[i].isEmpty()) {
+                    fallbackIndex = i;
+                }
             }
+        }
+
+        if (fallbackIndex < 0) {
+            isStrmFile = false;
+            qualityCount = 0;
+            qualityLabels = null;
+            qualityUrls = null;
+            return;
         }
 
         String preferred = cb.getPreferredResolution();
         if (preferred != null) {
             // 不同剧集的规格可能排序不同，缺少所选规格时本集使用默认项。
-            qualityIndex = 0;
+            qualityIndex = fallbackIndex;
             for (int i = 0; i < qualityCount; i++) {
                 if (QualitySelectHelper.sameResolution(qualities.get(i).resolution, preferred)
                         && (!isStrmFile || !qualityUrls[i].isEmpty())) {
@@ -314,8 +332,9 @@ public class CloudStreamManager {
                     break;
                 }
             }
-        } else if (qualityIndex < 0 || qualityIndex >= qualityCount) {
-            qualityIndex = 0;
+        } else if (qualityIndex < 0 || qualityIndex >= qualityCount
+                || (isStrmFile && qualityUrls[qualityIndex].isEmpty())) {
+            qualityIndex = fallbackIndex;
         }
 
         if (isStrmFile) {
@@ -407,8 +426,10 @@ public class CloudStreamManager {
         if (isStrmFile && qualityCount > 0 && qualityLabels != null) {
             // STRM 文件：只显示画质
             PlayerDialog.list(cb.getContext(), "画质选择", qualityLabels, qualityIndex, which -> {
-                if (requestId != streamRequestId || which < 0) return;
-                if (which < qualityCount) {
+                if (requestId != streamRequestId || which < 0) {
+                    return;
+                }
+                if (which < qualityCount && !qualityUrls[which].isEmpty()) {
                     qualityIndex = which;
                     cb.onResolutionSelected(qualityLabels[which]);
                     sp.edit().putInt("cloud_quality_index", qualityIndex).apply();

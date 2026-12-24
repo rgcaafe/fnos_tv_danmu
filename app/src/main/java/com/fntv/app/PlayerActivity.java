@@ -381,7 +381,7 @@ public class PlayerActivity extends AppCompatActivity {
             }
             @Override public void onStreamDataFailed() { PlayerActivity.this.startPlayback(); }
             @Override public void startPlayback(StreamResponse stream) {
-                if (cloudStreamManager.hasDirectQualities()) {
+                if (cloudStreamManager.usesDirectPlayback()) {
                     PlayerActivity.this.startPlayback();
                     return;
                 }
