@@ -111,8 +111,6 @@ public class BrowseActivity extends AppCompatActivity implements PosterAdapter.L
         grid.setLayoutManager(new GridLayoutManager(this, span));
         grid.addItemDecoration(new GridSpaceDecoration(gap));
         adapter = new PosterAdapter(this, baseUrl, cardWidth, true, this);
-        adapter.setImageCornerDp(8f);
-        adapter.setRingCornerDp(0f);
         grid.setAdapter(adapter);
         grid.setItemAnimator(null);
         grid.setClipToPadding(false);
