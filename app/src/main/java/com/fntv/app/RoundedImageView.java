@@ -74,7 +74,9 @@ public class RoundedImageView extends AppCompatImageView {
     }
 
     private void drawPoster(Canvas canvas) {
-        if (rect.isEmpty()) return;
+        if (rect.isEmpty()) {
+            return;
+        }
         Bitmap bitmap = getDrawable() instanceof BitmapDrawable
                 ? ((BitmapDrawable) getDrawable()).getBitmap() : null;
         if (bitmap != posterBitmap) {

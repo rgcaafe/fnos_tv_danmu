@@ -218,9 +218,13 @@ public class SimpleImageLoader {
      * 只有确实带透明区域的封面才保留 ARGB_8888。
      */
     private static Bitmap opaqueToRgb565(Bitmap src) {
-        if (src == null) return null;
+        if (src == null) {
+            return null;
+        }
         int w = src.getWidth(), h = src.getHeight();
-        if (w <= 0 || h <= 0) return src;
+        if (w <= 0 || h <= 0) {
+            return src;
+        }
         int[] row = new int[w];
         boolean hasAlpha = false;
         for (int y = 0; y < h && !hasAlpha; y++) {
@@ -232,10 +236,14 @@ public class SimpleImageLoader {
                 }
             }
         }
-        if (hasAlpha) return src;
+        if (hasAlpha) {
+            return src;
+        }
         try {
             Bitmap out = src.copy(Bitmap.Config.RGB_565, false);
-            if (out == null) return src;
+            if (out == null) {
+                return src;
+            }
             src.recycle();
             return out;
         } catch (Exception e) {
