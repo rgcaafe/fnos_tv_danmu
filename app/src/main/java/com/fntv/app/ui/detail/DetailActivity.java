@@ -1704,6 +1704,9 @@ public class DetailActivity extends AppCompatActivity {
                             String poster, String category, long ts, long duration, String parentGuid) {
         Intent intent = new Intent(this, PlayerActivity.class);
         intent.putExtra("guid", itemGuid);
+        if (episode > 0 && guid != null && !guid.equals(itemGuid) && !guid.equals(parentGuid)) {
+            intent.putExtra(PlayerActivity.EXTRA_QUALITY_WORK_GUID, guid);
+        }
         intent.putExtra("title", title);
         intent.putExtra("tv_title", tvTitle == null ? "" : tvTitle);
         intent.putExtra("episode_number", episode);

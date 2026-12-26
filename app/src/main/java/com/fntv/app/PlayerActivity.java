@@ -27,6 +27,7 @@ import com.fntv.app.api.FnApiManager;
 import com.fntv.app.api.model.*;
 import com.fntv.app.core.Prefs;
 import com.fntv.app.ui.Ui;
+import com.fntv.app.data.MediaRepository;
 import com.google.android.exoplayer2.*;
 import com.google.android.exoplayer2.source.ProgressiveMediaSource;
 import com.google.android.exoplayer2.source.DefaultMediaSourceFactory;
@@ -41,6 +42,7 @@ import java.util.List;
 import java.util.Map;
 
 public class PlayerActivity extends AppCompatActivity {
+    public static final String EXTRA_QUALITY_WORK_GUID = "quality_work_guid";
 
     private PlayerView playerView;
     private SimpleExoPlayer player;
@@ -957,8 +959,7 @@ public class PlayerActivity extends AppCompatActivity {
                         return;
                     }
                     updateTitle();
-                    // 获取直链信息，获取完后开始播放
-                    cloudStreamManager.fetchDirectLink(mediaGuid);
+                    loadWorkQuality(call, info);
                 } else {
                     showPlayInfoRetry(call);
                 }
@@ -967,6 +968,69 @@ public class PlayerActivity extends AppCompatActivity {
                 showPlayInfoRetry(call);
             }
         });
+    }
+
+    private void loadWorkQuality(retrofit2.Call<ApiResponse<PlayInfoResponse>> call, PlayInfoResponse info) {
+        if (qualityHelper.hasWorkPreferenceKey()) {
+            cloudStreamManager.fetchDirectLink(mediaGuid);
+            return;
+        }
+        String workGuid = getIntent().getStringExtra(EXTRA_QUALITY_WORK_GUID);
+        if (workGuid != null && !workGuid.isEmpty()) {
+            startWithWorkQuality(call, workGuid);
+            return;
+        }
+        boolean episode = "Episode".equalsIgnoreCase(info.type)
+                || getIntent().getIntExtra("episode_number", 0) > 0;
+        if (!episode) {
+            startWithWorkQuality(call, itemGuid);
+            return;
+        }
+        if (parentGuid == null || parentGuid.isEmpty()) {
+            MediaRepository.get().itemParent(itemGuid, new MediaRepository.DataCallback<String>() {
+                @Override public void onData(String parent) {
+                    loadSeriesQuality(call, parent);
+                }
+
+                @Override public void onError(String message) {
+                    startWithWorkQuality(call, null);
+                }
+            });
+            return;
+        }
+        loadSeriesQuality(call, parentGuid);
+    }
+
+    // 从首页直接进入单集时，通过季的详情找到与剧集详情页相同的剧 ID。
+    private void loadSeriesQuality(retrofit2.Call<ApiResponse<PlayInfoResponse>> call, String episodeParent) {
+        if (call != playInfoCall || isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (episodeParent == null || episodeParent.isEmpty()) {
+            startWithWorkQuality(call, null);
+            return;
+        }
+        MediaRepository.get().item(episodeParent, new MediaRepository.DataCallback<ItemDetail>() {
+            @Override public void onData(ItemDetail parent) {
+                boolean season = "Season".equalsIgnoreCase(parent.type) || "TVSeason".equalsIgnoreCase(parent.type);
+                String seriesGuid = season ? parent.parentGuid : episodeParent;
+                startWithWorkQuality(call, seriesGuid == null || seriesGuid.isEmpty() ? episodeParent : seriesGuid);
+            }
+
+            @Override public void onError(String message) {
+                startWithWorkQuality(call, episodeParent);
+            }
+        });
+    }
+
+    private void startWithWorkQuality(retrofit2.Call<ApiResponse<PlayInfoResponse>> call, String workGuid) {
+        if (call != playInfoCall || isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (workGuid != null && !workGuid.isEmpty()) {
+            qualityHelper.bindWork(baseUrl, workGuid);
+        }
+        cloudStreamManager.fetchDirectLink(mediaGuid);
     }
 
     private void showPlayInfoRetry(retrofit2.Call<ApiResponse<PlayInfoResponse>> call) {

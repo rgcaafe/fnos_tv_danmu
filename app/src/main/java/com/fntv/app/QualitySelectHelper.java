@@ -1,5 +1,7 @@
 package com.fntv.app;
 
+import android.content.SharedPreferences;
+import android.net.Uri;
 import android.app.Activity;
 import android.util.Log;
 
@@ -24,6 +26,8 @@ public class QualitySelectHelper {
     private final Activity activity;
     private final FnApiManager apiManager;
     private final QualityCallback qCallback;
+    private final SharedPreferences workPreferences;
+    private String workPreferenceKey;
     private String preferredResolution;
     private int mediaVersion;
 
@@ -63,6 +67,7 @@ public class QualitySelectHelper {
         this.activity = activity;
         this.apiManager = apiManager;
         this.qCallback = qCallback;
+        this.workPreferences = activity.getSharedPreferences("work_quality_preferences", Activity.MODE_PRIVATE);
     }
 
     void onMediaChanged() {
@@ -73,8 +78,21 @@ public class QualitySelectHelper {
         return preferredResolution;
     }
 
+    boolean hasWorkPreferenceKey() {
+        return workPreferenceKey != null;
+    }
+
+    void bindWork(String server, String workGuid) {
+        workPreferenceKey = Uri.encode(server) + "/" + Uri.encode(qCallback.getAccount())
+                + "/" + Uri.encode(workGuid);
+        preferredResolution = workPreferences.getString(workPreferenceKey, null);
+    }
+
     void setPreferredResolution(String resolution) {
         preferredResolution = resolution;
+        if (workPreferenceKey != null) {
+            workPreferences.edit().putString(workPreferenceKey, resolution).apply();
+        }
     }
 
     void resolvePreferredQuality(StreamResponse stream, long startTs, PlayLinkCallback callback) {
