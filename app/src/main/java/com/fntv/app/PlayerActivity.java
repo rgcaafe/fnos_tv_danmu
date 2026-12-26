@@ -2027,6 +2027,26 @@ public class PlayerActivity extends AppCompatActivity {
 
     // ========== 按键 ==========
 
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN && ctrlVis && !isLocked && !infoVis
+                && (playerView.hasFocus() || getCurrentFocus() == null)) {
+            switch (event.getKeyCode()) {
+                case KeyEvent.KEYCODE_DPAD_UP:
+                case KeyEvent.KEYCODE_DPAD_DOWN:
+                case KeyEvent.KEYCODE_DPAD_LEFT:
+                case KeyEvent.KEYCODE_DPAD_RIGHT:
+                    // 初次显示控制栏时焦点仍在视频上，先让方向键进入控制栏。
+                    if (btnPlayPause.requestFocus()) {
+                        return true;
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
     @Override public boolean onKeyDown(int k, KeyEvent e) {
         if (isLocked) {
             if (k == KeyEvent.KEYCODE_BACK) {
