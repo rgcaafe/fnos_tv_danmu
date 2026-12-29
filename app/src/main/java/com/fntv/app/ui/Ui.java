@@ -58,6 +58,14 @@ public final class Ui {
         return ContextCompat.getColor(c, colorRes);
     }
 
+    /** 列表海报圆角（dp），与飞牛网页卡片 rounded-lg（8px）一致 */
+    public static final float POSTER_CORNER_DP = 8f;
+
+    /** 列表海报圆角（px） */
+    public static int posterCornerPx(Context c) {
+        return dp(c, POSTER_CORNER_DP);
+    }
+
     // ==================== 布局 ====================
 
     public static LinearLayout column(Context c) {

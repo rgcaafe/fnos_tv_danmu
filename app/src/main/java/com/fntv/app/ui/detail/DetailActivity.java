@@ -1436,23 +1436,26 @@ public class DetailActivity extends AppCompatActivity {
         root.setLayoutParams(new LinearLayout.LayoutParams(
                 width, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        float cornerPx = Ui.posterCornerPx(this);
+
         FrameLayout box = new FrameLayout(this);
         box.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Math.round(width * 1.5f)));
-        box.setBackground(Ui.round(Ui.color(this, R.color.image_placeholder), Ui.dp(this, 4)));
+        box.setBackground(Ui.round(Ui.color(this, R.color.image_placeholder), cornerPx));
         if (android.os.Build.VERSION.SDK_INT >= 21) box.setClipToOutline(true);
         root.addView(box);
 
         RoundedImageView image = new RoundedImageView(this);
+        image.usePosterDrawing();
         image.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         image.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        image.setCornerRadius(4);
+        image.setCornerRadiusPx(cornerPx);
         image.setBackgroundColor(Ui.color(this, R.color.image_placeholder));
         box.addView(image);
         String url = Urls.poster(baseUrl, season.poster, 400);
         if (url != null) {
-            SimpleImageLoader.load(url, image, FnApiManager.getInstance().getClient());
+            SimpleImageLoader.loadPoster(url, image, FnApiManager.getInstance().getClient());
         }
 
         View ring = selectionRing(selected);
@@ -1515,23 +1518,26 @@ public class DetailActivity extends AppCompatActivity {
         root.setLayoutParams(new LinearLayout.LayoutParams(
                 width, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        float cornerPx = Ui.posterCornerPx(this);
+
         FrameLayout box = new FrameLayout(this);
         box.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Math.round(width * 9f / 16f)));
-        box.setBackground(Ui.round(Ui.color(this, R.color.image_placeholder), Ui.dp(this, 4)));
+        box.setBackground(Ui.round(Ui.color(this, R.color.image_placeholder), cornerPx));
         if (android.os.Build.VERSION.SDK_INT >= 21) box.setClipToOutline(true);
         root.addView(box);
 
         RoundedImageView image = new RoundedImageView(this);
+        image.usePosterDrawing();
         image.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         image.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        image.setCornerRadius(4);
+        image.setCornerRadiusPx(cornerPx);
         image.setBackgroundColor(Ui.color(this, R.color.image_placeholder));
         box.addView(image);
         String url = Urls.poster(baseUrl, ep.poster, 600);
         if (url != null) {
-            SimpleImageLoader.load(url, image, FnApiManager.getInstance().getClient());
+            SimpleImageLoader.loadPoster(url, image, FnApiManager.getInstance().getClient());
         }
 
         View ring = selectionRing(current);
@@ -1624,7 +1630,7 @@ public class DetailActivity extends AppCompatActivity {
                 new android.graphics.drawable.GradientDrawable();
         bg.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
         bg.setColor(0);
-        bg.setCornerRadius(Ui.dp(this, 4));
+        bg.setCornerRadius(Ui.posterCornerPx(this));
         bg.setStroke(Math.max(3, Ui.dp(this, 3f)), Ui.color(this, R.color.accent));
         ring.setBackground(bg);
         ring.setVisibility(selected ? View.VISIBLE : View.INVISIBLE);

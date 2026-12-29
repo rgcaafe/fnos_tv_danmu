@@ -69,7 +69,7 @@ public class ContinueAdapter extends RecyclerView.Adapter<ContinueAdapter.Holder
         holder.poster.setImageBitmap(null);
         holder.poster.setBackgroundColor(Ui.color(context, R.color.image_placeholder));
         if (url != null) {
-            SimpleImageLoader.load(url, holder.poster, FnApiManager.getInstance().getClient());
+            SimpleImageLoader.loadPoster(url, holder.poster, FnApiManager.getInstance().getClient());
         }
 
         if (item.episodeNumber > 0) {
@@ -140,15 +140,19 @@ public class ContinueAdapter extends RecyclerView.Adapter<ContinueAdapter.Holder
         FrameLayout thumb = new FrameLayout(c);
         thumb.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Math.round(cardWidth * 9f / 16f)));
-        thumb.setBackground(Ui.round(0, Ui.dp(c, 4)));
-        if (android.os.Build.VERSION.SDK_INT >= 21) thumb.setClipToOutline(true);
+        float cornerPx = Ui.posterCornerPx(c);
+        thumb.setBackground(Ui.round(0, cornerPx));
+        if (android.os.Build.VERSION.SDK_INT >= 21) {
+            thumb.setClipToOutline(true);
+        }
         root.addView(thumb);
 
         RoundedImageView poster = new RoundedImageView(c);
+        poster.usePosterDrawing();
         poster.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         poster.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        poster.setCornerRadius(4);
+        poster.setCornerRadiusPx(cornerPx);
         poster.setBackgroundColor(Ui.color(c, R.color.image_placeholder));
         thumb.addView(poster);
 
@@ -201,7 +205,7 @@ public class ContinueAdapter extends RecyclerView.Adapter<ContinueAdapter.Holder
         GradientDrawable ringBg = new GradientDrawable();
         ringBg.setShape(GradientDrawable.RECTANGLE);
         ringBg.setColor(0);
-        ringBg.setCornerRadius(Ui.dp(c, 4));
+        ringBg.setCornerRadius(cornerPx);
         ringBg.setStroke(Math.max(2, Ui.dp(c, 2f)), Ui.color(c, R.color.accent));
         ring.setBackground(ringBg);
         ring.setVisibility(View.INVISIBLE);
