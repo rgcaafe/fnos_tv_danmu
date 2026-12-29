@@ -443,7 +443,6 @@ public class CloudStreamManager {
                 if (which < qualityCount && !qualityUrls[which].isEmpty()) {
                     qualityIndex = which;
                     cb.onResolutionSelected(qualityLabels[which]);
-                    sp.edit().putInt("cloud_quality_index", qualityIndex).apply();
                     updateCloudBtnText();
                     Toast.makeText(cb.getContext(), "切换画质：" + qualityLabels[qualityIndex], Toast.LENGTH_SHORT).show();
                     cb.runOnUiThread(() -> reloadPlayback());
@@ -461,8 +460,7 @@ public class CloudStreamManager {
                 if (which < qualityCount) {
                     qualityIndex = which;
                     cb.onResolutionSelected(qualityLabels[which]);
-                    sp.edit().putInt("cloud_quality_index", qualityIndex)
-                            .putBoolean("cloud_direct_mode", true).apply();
+                    sp.edit().putBoolean("cloud_direct_mode", true).apply();
                     updateCloudBtnText();
                     Toast.makeText(cb.getContext(), "切换画质：" + qualityLabels[qualityIndex], Toast.LENGTH_SHORT).show();
                     cb.runOnUiThread(() -> reloadPlayback());
