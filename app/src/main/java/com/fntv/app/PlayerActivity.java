@@ -26,6 +26,9 @@ import android.content.pm.ActivityInfo;
 import com.fntv.app.api.FnApiManager;
 import com.fntv.app.api.model.*;
 import com.fntv.app.core.Prefs;
+import com.fntv.app.data.AuthRepository;
+import com.google.android.exoplayer2.mediacodec.MediaCodecInfo;
+import com.google.android.exoplayer2.mediacodec.MediaCodecSelector;
 import com.fntv.app.ui.Ui;
 import com.google.android.exoplayer2.*;
 import com.google.android.exoplayer2.source.ProgressiveMediaSource;
@@ -37,6 +40,7 @@ import com.google.android.exoplayer2.ui.PlayerView;
 import com.google.android.exoplayer2.ui.SubtitleView;
 import com.google.android.exoplayer2.ui.CaptionStyleCompat;
 import java.util.HashMap;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -100,6 +104,9 @@ public class PlayerActivity extends AppCompatActivity {
     private String customPlayLink = "";     // 非原画时的 play_link
     private static final String TAG = "Player";
 
+    private boolean legacyTranscode;
+    private Boolean disableTextOnSourceChange;
+
     private static final int GESTURE_NONE = 0;
     private static final int GESTURE_SEEK = 1;
     private static final int GESTURE_BRIGHTNESS = 2;
@@ -150,6 +157,12 @@ public class PlayerActivity extends AppCompatActivity {
         audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         SharedPreferences prefs = getSharedPreferences("fntv_prefs", MODE_PRIVATE);
         baseUrl = prefs.getString("host", "").replaceAll("/+$", "");
+        AuthRepository.prepare(this, baseUrl);
+        if (apiManager.getApi() == null) {
+            Toast.makeText(this, "未配置服务器", Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
         isHwDecode = "hardware".equals(prefs.getString("decoder_mode", "hardware"));
 
         itemGuid = getIntent().getStringExtra("guid");
@@ -466,6 +479,7 @@ public class PlayerActivity extends AppCompatActivity {
         qualityHelper = new QualitySelectHelper(this, apiManager,
                 new QualitySelectHelper.QualityCallback() {
                     @Override public void onOriginalSelected() {
+                        preserveSubtitleVisibility();
                         getSharedPreferences("fntv_prefs", MODE_PRIVATE)
                                 .edit().putInt("stream_quality_level", 0).apply();
                         cloudStreamManager.reloadPlayback();
@@ -474,12 +488,16 @@ public class PlayerActivity extends AppCompatActivity {
                         if (player == null) {
                             return;
                         }
+                        preserveSubtitleVisibility();
                         long positionMs = Math.max(0, player.getCurrentPosition());
                         customQualityRes = res;
                         customQualityBitrate = bps;
                         customPlayLink = playLink;
                         seekTs = 0;
                         preparePlayback(getPlaybackConfig(), positionMs);
+                    }
+                    @Override public boolean hasSelectedSubtitle() {
+                        return player != null && player.getCurrentTracks().isTypeSelected(C.TRACK_TYPE_TEXT);
                     }
                     @Override public String getMediaGuid() { return mediaGuid; }
                     @Override public String getAccount() {
@@ -729,7 +747,22 @@ public class PlayerActivity extends AppCompatActivity {
             }
         }
         DefaultRenderersFactory rf = new DefaultRenderersFactory(this);
-        if ("software".equals(getSharedPreferences("fntv_prefs", MODE_PRIVATE).getString("decoder_mode", "hardware"))) {
+        if (legacyTranscode) {
+            rf.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER);
+            rf.setMediaCodecSelector((mimeType, secure, tunneling) -> {
+                List<MediaCodecInfo> decoders = MediaCodecSelector.DEFAULT.getDecoderInfos(mimeType, secure, tunneling);
+                boolean video = com.google.android.exoplayer2.util.MimeTypes.isVideo(mimeType);
+                List<MediaCodecInfo> compatibleDecoders = new ArrayList<>();
+                for (MediaCodecInfo decoder : decoders) {
+                    boolean googleSoftware = decoder.name.toLowerCase(java.util.Locale.ROOT)
+                            .startsWith("omx.google.");
+                    if ((video && !googleSoftware) || (!video && googleSoftware)) {
+                        compatibleDecoders.add(decoder);
+                    }
+                }
+                return video && compatibleDecoders.isEmpty() ? decoders : compatibleDecoders;
+            });
+        } else if ("software".equals(getSharedPreferences("fntv_prefs", MODE_PRIVATE).getString("decoder_mode", "hardware"))) {
             rf.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER);
         } else {
             rf.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);
@@ -828,6 +861,10 @@ public class PlayerActivity extends AppCompatActivity {
                     tc = tc.getCause();
                 }
                 Log.e(TAG, sb2.toString());
+                if (legacyTranscode) {
+                    Toast.makeText(PlayerActivity.this, "当前画质播放失败，可切回原画", Toast.LENGTH_LONG).show();
+                    return;
+                }
                 // 视频/音频解码器崩溃 → 自动切软解重试
                 if (!swDecoderTried && e.getMessage() != null
                         && (e.getMessage().contains("MediaCodecVideoRenderer")
@@ -1010,18 +1047,44 @@ public class PlayerActivity extends AppCompatActivity {
         return new CloudStreamManager.PlaybackConfig(url, url.contains(".m3u8"), 0);
     }
 
+    private void preserveSubtitleVisibility() {
+        if (player != null) {
+            disableTextOnSourceChange = !player.getCurrentTracks().isTypeSelected(C.TRACK_TYPE_TEXT);
+        }
+    }
+
     private void preparePlayback(CloudStreamManager.PlaybackConfig cfg, long positionMs) {
+        boolean legacyTranscodeSource = Build.VERSION.SDK_INT == Build.VERSION_CODES.KITKAT
+                && !customPlayLink.isEmpty();
+        if (legacyTranscodeSource != legacyTranscode) {
+            playerView.setPlayer(null);
+            player.release();
+            legacyTranscode = legacyTranscodeSource;
+            actualAudioDecoder = "";
+            actualVideoDecoder = "";
+            initPlayer();
+            cloudStreamManager.setPlayer(player);
+        } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP
+                && player.getPlaybackState() != Player.STATE_IDLE) {
+            player.stop();
+        }
+        if (disableTextOnSourceChange != null) {
+            player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, disableTextOnSourceChange)
+                    .build());
+            if (disableTextOnSourceChange && subtitleMerge != null) {
+                subtitleMerge.onNewCues(java.util.Collections.emptyList());
+            }
+            disableTextOnSourceChange = null;
+        }
         OkHttpExoDataSource.resetLoadedBytes();
         OkHttpExoDataSource.setChunkedMode(cfg.chunkedModeSize);
         useHls = cfg.hls;
         savedPlaybackUrl = cfg.url;
         // 转码链接沿用服务端的字幕处理。原画仍可切换本集的外挂字幕。
         savedPlaybackUsesExternalSubtitles = customPlayLink.isEmpty();
-        player.setMediaSource(buildMediaSource(cfg.url, useHls, savedPlaybackUsesExternalSubtitles));
+        player.setMediaSource(buildMediaSource(cfg.url, useHls, savedPlaybackUsesExternalSubtitles), positionMs);
         Log.d(TAG, useHls ? "播放器: HLS" : "播放器: 渐进式");
-        if (positionMs > 0) {
-            player.seekTo(positionMs);
-        }
         player.prepare();
         player.setPlayWhenReady(true);
     }

@@ -1,6 +1,7 @@
 package com.fntv.app;
 
 import android.app.Activity;
+import android.os.Build;
 import android.util.Log;
 
 import com.fntv.app.api.FnApiManager;
@@ -50,6 +51,7 @@ public class QualitySelectHelper {
     public interface QualityCallback {
         void onOriginalSelected();
         void onPlayLinkChanged(String playLink, String resolution, int bitrate);
+        boolean hasSelectedSubtitle();
         String getMediaGuid();
         String getAccount();
         long getPlaybackPosition(); // 当前播放进度（秒）
@@ -253,6 +255,10 @@ public class QualitySelectHelper {
         body.put("media_guid", qCallback.getMediaGuid());
         if (stream.videoStream != null) {
             body.put("video_guid", stream.videoStream.guid != null ? stream.videoStream.guid : "");
+        }
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.KITKAT) {
+            body.put("video_encoder", "h264");
+        } else if (stream.videoStream != null) {
             body.put("video_encoder", stream.videoStream.codecName != null ? stream.videoStream.codecName : "");
         }
         body.put("resolution", selected.resolution);
@@ -265,7 +271,7 @@ public class QualitySelectHelper {
             body.put("audio_guid", a.guid != null ? a.guid : "");
             body.put("channels", a.channels);
         }
-        if (stream.subtitleStreams != null && !stream.subtitleStreams.isEmpty()) {
+        if (qCallback.hasSelectedSubtitle() && stream.subtitleStreams != null && !stream.subtitleStreams.isEmpty()) {
             body.put("subtitle_guid", stream.subtitleStreams.get(0).guid != null ? stream.subtitleStreams.get(0).guid : "");
         }
 

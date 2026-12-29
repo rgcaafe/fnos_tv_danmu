@@ -36,6 +36,7 @@ import com.fntv.app.core.Fmt;
 import com.fntv.app.core.Prefs;
 import com.fntv.app.core.ThemeMode;
 import com.fntv.app.core.Urls;
+import com.fntv.app.data.AuthRepository;
 import com.fntv.app.data.MediaRepository;
 import com.fntv.app.ui.Ui;
 import com.fntv.app.util.SimpleImageLoader;
@@ -113,6 +114,7 @@ public class DetailActivity extends AppCompatActivity {
         });
 
         baseUrl = Prefs.host(this);
+        AuthRepository.prepare(this, baseUrl);
         posterMode = Prefs.bool(this, Prefs.EPISODE_POSTER_MODE, false);
         guid = getIntent().getStringExtra("guid");
         passedTitle = getIntent().getStringExtra("title");
